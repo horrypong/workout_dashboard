@@ -1,0 +1,47 @@
+# --- Secrets & live site state (never publish) ---
+Web_Dashboard/storage/**
+!Web_Dashboard/storage/.htaccess
+Web_Dashboard/lib/config.local.php
+**/BOOTSTRAP_KEY.txt
+**/secret.bin
+**/keys.json
+**/login_attempts.json
+**/settings.json
+**/segments.json
+**/activity_labels.json
+
+# --- Converted activity pack ---
+Web_Dashboard/storage/catalog.json.gz
+Web_Dashboard/storage/meta.json
+Web_Dashboard/storage/act/
+Web_Dashboard/storage/grid/
+**/catalog.json.gz
+**/meta.json
+
+# Leftover pack folders if created at repo root
+/storage/
+/act/
+/grid/
+
+# --- Local workout source files ---
+workouts/*
+!workouts/.gitkeep
+
+# --- Local converter overrides (keep a sample in the repo) ---
+Converter/config.ini
+
+# --- Python / editor junk ---
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+.env
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
+*.swp
+*~

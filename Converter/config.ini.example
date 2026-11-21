@@ -1,0 +1,27 @@
+# Converter defaults for the Web Dashboard activity pack.
+# Copy this file to config.ini and edit as needed.
+# Do NOT put passwords or API keys here.
+#
+# Relative paths under [paths] resolve from Web_Dashboard/ (sibling of this Converter/ folder).
+# [processing] knobs are baked into the pack at convert time; change them, then re-convert.
+# Map centre, click radius, rolling window, and similarity are live Admin settings (not here).
+
+[paths]
+# Default workouts folder (still overridable with --input).
+workouts_dir = ../workouts
+# Pack destination. "storage" → Web_Dashboard/storage/. Override with --out if needed.
+output_dir = storage
+
+[processing]
+# Spatial index cell size (metres). Baked into cells.bin and grid/invert.json.gz.
+grid_m = 40
+# Douglas–Peucker tolerance (metres) for catalog map polylines.
+simplify_m = 15
+# Along-track sample spacing (metres) for pin-matching samples.bin.
+sample_m = 25
+# Max points kept in series.bin (charts and segments).
+series_max_points = 2500
+# Reject activities with fewer GPS points after cleaning.
+min_track_points = 10
+# Reject tracks whose GPS path length is shorter than this (metres).
+min_distance_m = 200

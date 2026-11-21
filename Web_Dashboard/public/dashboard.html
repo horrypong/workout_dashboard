@@ -1,0 +1,470 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training dashboard</title>
+  <script>window.WD_BASE = "__WD_BASE__";</script>
+  <link rel="stylesheet" href="__WD_BASE__/assets/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="__WD_BASE__/assets/style.css">
+</head>
+<body>
+  <header>
+    <button id="menu-toggle" class="icon-button mobile-only" type="button" aria-expanded="false" aria-controls="main-nav">Menu</button>
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <p id="site-eyebrow" class="eyebrow">Suunto</p>
+        <h1 id="site-title">Training dashboard</h1>
+      </div>
+    </div>
+    <p id="status-line" class="status-line">Loading workouts…</p>
+    <nav id="main-nav">
+      <span class="nav-with-help">
+        <a id="nav-help" class="nav-help" href="__WD_BASE__/help.php?section=activity" target="_blank" rel="noopener noreferrer" aria-label="Help" title="Help">?</a>
+        <button id="nav-activity" class="nav active" type="button">Activity</button>
+      </span>
+      <button id="nav-segment" class="nav" type="button">Segment</button>
+      <button id="nav-admin" class="nav" type="button" hidden>Admin</button>
+      <button id="btn-logout" class="nav text-button" type="button">Log out</button>
+    </nav>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+
+  <div id="workspace" class="workspace">
+    <aside class="filters" id="filters-panel">
+      <div class="filter-head">
+        <h2>Filters</h2>
+        <div class="filter-head-actions">
+          <button id="filters-toggle" class="text-button mobile-only" type="button" aria-expanded="true">Hide</button>
+          <button id="clear-filters" type="button" class="text-button">Reset</button>
+        </div>
+      </div>
+      <div id="filters-body">
+      <label class="filter-search">Search
+        <input id="filter-search" type="search" placeholder="Name, description, type, date…" aria-label="Search activities">
+      </label>
+      <div class="filter-row cols-3">
+        <label>Date from <input id="date-from" type="date"></label>
+        <label>Date to <input id="date-to" type="date"></label>
+        <div class="type-filter">
+          <span id="type-label">Activity type</span>
+          <button id="type-toggle" type="button" aria-haspopup="listbox" aria-expanded="false">All types</button>
+          <div id="type-list" class="type-menu" role="listbox" hidden></div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Distance</span>
+            <span class="range-vals" id="dist-readout">
+              <input id="dist-lo-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Distance minimum value">
+              <span class="range-sep">–</span>
+              <input id="dist-hi-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Distance maximum value">
+              <span class="range-unit">km</span>
+            </span>
+          </div>
+          <div class="dual" id="dist-dual">
+            <div class="dual-track"></div>
+            <input id="dist-min" class="dual-min" type="range" aria-label="Distance minimum" min="0" max="1" step="0.1" value="0">
+            <input id="dist-max" class="dual-max" type="range" aria-label="Distance maximum" min="0" max="1" step="0.1" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Duration</span>
+            <span class="range-vals" id="dur-readout">
+              <input id="dur-lo-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM:SS" aria-label="Duration minimum value">
+              <span class="range-sep">–</span>
+              <input id="dur-hi-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM:SS" aria-label="Duration maximum value">
+            </span>
+          </div>
+          <div class="dual" id="dur-dual">
+            <div class="dual-track"></div>
+            <input id="dur-min" class="dual-min" type="range" aria-label="Duration minimum" min="0" max="1" step="1" value="0">
+            <input id="dur-max" class="dual-max" type="range" aria-label="Duration maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Ascent</span>
+            <span class="range-vals" id="asc-readout">
+              <input id="asc-lo-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Ascent minimum value">
+              <span class="range-sep">–</span>
+              <input id="asc-hi-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Ascent maximum value">
+              <span class="range-unit">m</span>
+            </span>
+          </div>
+          <div class="dual" id="asc-dual">
+            <div class="dual-track"></div>
+            <input id="asc-min" class="dual-min" type="range" aria-label="Ascent minimum" min="0" max="1" step="1" value="0">
+            <input id="asc-max" class="dual-max" type="range" aria-label="Ascent maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Descent</span>
+            <span class="range-vals" id="desc-readout">
+              <input id="desc-lo-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Descent minimum value">
+              <span class="range-sep">–</span>
+              <input id="desc-hi-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Descent maximum value">
+              <span class="range-unit">m</span>
+            </span>
+          </div>
+          <div class="dual" id="desc-dual">
+            <div class="dual-track"></div>
+            <input id="desc-min" class="dual-min" type="range" aria-label="Descent minimum" min="0" max="1" step="1" value="0">
+            <input id="desc-max" class="dual-max" type="range" aria-label="Descent maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Average temperature</span>
+            <span class="range-vals" id="temp-readout">
+              <input id="temp-lo-input" class="range-num" type="number" step="0.5" inputmode="decimal" aria-label="Average temperature minimum value">
+              <span class="range-sep">–</span>
+              <input id="temp-hi-input" class="range-num" type="number" step="0.5" inputmode="decimal" aria-label="Average temperature maximum value">
+              <span class="range-unit">°C</span>
+            </span>
+          </div>
+          <div class="dual" id="temp-dual">
+            <div class="dual-track"></div>
+            <input id="temp-min" class="dual-min" type="range" aria-label="Average temperature minimum" min="0" max="1" step="0.5" value="0">
+            <input id="temp-max" class="dual-max" type="range" aria-label="Average temperature maximum" min="0" max="1" step="0.5" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head">
+            <span>Average heart rate</span>
+            <span class="range-vals" id="hr-readout">
+              <input id="hr-lo-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Average heart rate minimum value">
+              <span class="range-sep">–</span>
+              <input id="hr-hi-input" class="range-num" type="number" step="1" inputmode="numeric" aria-label="Average heart rate maximum value">
+              <span class="range-unit">bpm</span>
+            </span>
+          </div>
+          <div class="dual" id="hr-dual">
+            <div class="dual-track"></div>
+            <input id="hr-min" class="dual-min" type="range" aria-label="Average heart rate minimum" min="0" max="1" step="1" value="0">
+            <input id="hr-max" class="dual-max" type="range" aria-label="Average heart rate maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <p class="hint">A full temperature or heart-rate span also keeps workouts that have no reading.</p>
+      <div id="map-locations">
+        <div class="pin-head">
+          <h2>Locations</h2>
+          <button id="clear-pins" type="button" class="text-button">Clear</button>
+        </div>
+        <p class="hint">Click the map to drop a pin. Further clicks add pins. A workout must pass through every pin.</p>
+        <ul id="pin-list" class="pin-list"></ul>
+      </div>
+      <div id="segment-locations" hidden>
+        <div class="pin-head">
+          <div class="pin-head-title">
+            <h2>Segment</h2>
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Segment help" aria-describedby="segment-help-tip">?</button>
+              <span id="segment-help-tip" class="help-popover" role="tooltip">Click the map in order. The first pin is the start and the last is the finish; workouts must pass them in that direction. To cover a loop or out-and-back (for example A→B→C→B→A), drop the revisited places again in order, or use Mirror after the outbound pins.</span>
+            </span>
+          </div>
+          <div class="pin-head-actions">
+            <button id="segment-mirror" type="button" class="text-button" hidden title="Append the return leg so an out-and-back like A→B→C→B→A can match">Mirror</button>
+            <button id="segment-add" type="button" class="text-button" hidden>Add</button>
+            <button id="clear-segment-pins" type="button" class="text-button">Clear</button>
+          </div>
+        </div>
+        <div id="segment-save" class="segment-save" hidden>
+          <input id="segment-name" type="text" maxlength="80" placeholder="Segment name" aria-label="Segment name">
+          <textarea id="segment-description" maxlength="500" rows="2" placeholder="Description" aria-label="Description"></textarea>
+          <label class="save-filters"><input id="segment-save-filters" type="checkbox"> Save current filters</label>
+        </div>
+        <div id="segment-dist-filter" class="range-filter" hidden>
+          <div class="range-head">
+            <span>Segment distance</span>
+            <span class="range-vals" id="segdist-readout">
+              <input id="segdist-lo-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Segment distance minimum value" disabled>
+              <span class="range-sep">–</span>
+              <input id="segdist-hi-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Segment distance maximum value" disabled>
+              <span class="range-unit">km</span>
+            </span>
+          </div>
+          <div class="dual" id="segdist-dual">
+            <div class="dual-track"></div>
+            <input id="segdist-min" class="dual-min" type="range" aria-label="Segment distance minimum" min="0" max="1" step="0.1" value="0" disabled>
+            <input id="segdist-max" class="dual-max" type="range" aria-label="Segment distance maximum" min="0" max="1" step="0.1" value="1" disabled>
+          </div>
+          <p class="hint">Filters efforts by how far they run on this segment. Available once start and finish are set.</p>
+        </div>
+        <ul id="segment-pin-list" class="pin-list"></ul>
+        <p id="segment-save-note" class="hint" hidden></p>
+        <div class="pin-head">
+          <h2>Saved</h2>
+        </div>
+        <input id="saved-segment-search" class="saved-search" type="search" placeholder="Search name or description" aria-label="Search saved segments">
+        <ul id="saved-segment-list" class="pin-list"></ul>
+        <div id="saved-segment-pages" class="saved-pages" hidden>
+          <button id="saved-segment-prev" type="button" class="text-button">Previous</button>
+          <span id="saved-segment-page"></span>
+          <button id="saved-segment-next" type="button" class="text-button">Next</button>
+        </div>
+      </div>
+      </div>
+    </aside>
+
+    <section id="view-map" class="stage">
+      <div class="map-wrap">
+        <div id="map"></div>
+        <p class="legend">Thicker lines are stretches you repeat.</p>
+      </div>
+      <section id="results" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="result-title">Routes through these locations</h2>
+          <p id="result-count"></p>
+        </div>
+        <div class="table-wrap">
+          <table id="result-table">
+            <thead>
+              <tr>
+                <th><button type="button" data-sort="date">Date</button></th>
+                <th><button type="button" data-sort="name">Activity name</button></th>
+                <th><button type="button" data-sort="duration_s">Duration</button></th>
+                <th><button type="button" data-sort="distance_m">Distance</button></th>
+                <th><button type="button" data-sort="ascent_m">Total ascent</button></th>
+                <th><button type="button" data-sort="avg_hr">Avg heart rate</button></th>
+                <th><button type="button" data-sort="avg_speed_mps">Avg speed</button></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+      <section id="route-panel" class="panel route-panel" hidden>
+        <div class="route-grid">
+          <div class="chart-column">
+            <div class="route-identity">
+              <div class="route-title-row">
+                <input id="route-name" class="route-name-input" type="text" maxlength="120" aria-label="Activity name" placeholder="Activity name">
+                <button id="route-back" type="button" class="route-back-btn">Back</button>
+              </div>
+              <input id="route-description" class="route-desc-input" type="text" maxlength="1000" aria-label="Activity description" placeholder="Description">
+              <p id="route-stats" class="route-stats"></p>
+            </div>
+            <div class="overlay-bar">
+              <span>Show up to two</span>
+              <label class="overlay-opt"><input type="checkbox" value="ele" checked> Altitude</label>
+              <label class="overlay-opt"><input type="checkbox" value="speed"> Speed</label>
+              <label class="overlay-opt"><input type="checkbox" value="pace"> Pace</label>
+              <label class="overlay-opt"><input type="checkbox" value="hr"> Heart rate</label>
+              <label class="overlay-opt"><input type="checkbox" value="ascent"> Ascent speed</label>
+              <label class="overlay-opt"><input type="checkbox" value="descent"> Descent speed</label>
+              <label class="overlay-opt"><input type="checkbox" value="temp"> Temperature</label>
+              <label class="bench-metric"><input type="radio" name="bench-metric" value="pace" checked> Pace</label>
+              <label class="bench-metric"><input type="radio" name="bench-metric" value="hr"> Heart rate</label>
+              <label class="window-label">Smoothing
+                <input id="window-range" type="range" min="50" max="1000" step="10">
+                <span id="window-label">200 m</span>
+              </label>
+            </div>
+            <div class="chart-box"><canvas id="chart"></canvas></div>
+            <div id="benchmark-summary" class="benchmark" hidden></div>
+          </div>
+          <aside class="similar">
+            <div class="panel-head">
+              <h2>Similar activities</h2>
+              <button id="clear-benchmark" type="button" class="text-button" hidden>Clear benchmark</button>
+            </div>
+            <p class="hint similar-hint">90% of the same ground, either direction. Fastest first. Click an activity to set it as the Benchmark against the Target.</p>
+            <div id="similar-list" class="similar-list"></div>
+          </aside>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-segment" class="stage" hidden>
+      <div class="map-wrap">
+        <div id="segment-map"></div>
+        <p class="legend">Thicker lines are stretches you repeat.</p>
+      </div>
+      <section id="segment-results" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="segment-results-title">Activities on this segment</h2>
+          <p id="segment-count"></p>
+        </div>
+        <div class="table-wrap">
+          <table id="segment-table">
+            <thead>
+              <tr>
+                <th><button type="button" data-sort="segment_distance_m">Distance</button></th>
+                <th><button type="button" data-sort="date">Date</button></th>
+                <th><button type="button" data-sort="name">Activity name</button></th>
+                <th><button type="button" data-sort="segment_duration_s" aria-sort="ascending">Duration</button></th>
+                <th><button type="button" data-sort="segment_pace_min_km">Pace</button></th>
+                <th><button type="button" data-sort="segment_ascent_m">Ascent</button></th>
+                <th><button type="button" data-sort="segment_descent_m">Descent</button></th>
+                <th><button type="button" data-sort="segment_avg_hr">Avg. heart rate</button></th>
+                <th><button type="button" data-sort="segment_avg_temp_c">Avg. temperature</button></th>
+                <th><button type="button" data-sort="distance_m">Activity distance</button></th>
+                <th><button type="button" data-sort="duration_s">Activity duration</button></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </div>
+
+  <div id="view-admin" class="admin" hidden>
+    <section class="admin-card">
+      <h2>Activity data</h2>
+      <p class="hint">Convert workouts with the local Python converter, then upload the pack into <code>storage/</code> via sFTP (<code>catalog.json.gz</code>, <code>grid/</code>, <code>act/</code>, <code>meta.json</code>). Settings, keys, and segments are managed here and are not overwritten by activity uploads.</p>
+      <div id="admin-data-status" class="counts"></div>
+      <p id="admin-instructions" class="hint"></p>
+    </section>
+    <section class="admin-card">
+      <h2>Settings</h2>
+      <p class="hint">Live knobs apply immediately. Pack processing values come from the last converter run (`meta.json`) and change only when you re-convert.</p>
+      <form id="settings-form" class="settings-form">
+        <label>
+          <span class="field-label">Map latitude
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for map latitude" aria-describedby="tip-default-lat">?</button>
+              <span id="tip-default-lat" class="help-popover" role="tooltip">Initial map centre latitude in decimal degrees (WGS84). Used when the dashboard first loads.</span>
+            </span>
+          </span>
+          <input name="default_lat" type="number" step="any">
+        </label>
+        <label>
+          <span class="field-label">Map longitude
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for map longitude" aria-describedby="tip-default-lon">?</button>
+              <span id="tip-default-lon" class="help-popover" role="tooltip">Initial map centre longitude in decimal degrees (WGS84). Used when the dashboard first loads.</span>
+            </span>
+          </span>
+          <input name="default_lon" type="number" step="any">
+        </label>
+        <label>
+          <span class="field-label">Map zoom
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for map zoom" aria-describedby="tip-default-zoom">?</button>
+              <span id="tip-default-zoom" class="help-popover" role="tooltip">Initial Leaflet zoom level for the activity and segment maps (typical range about 3–18).</span>
+            </span>
+          </span>
+          <input name="default_zoom" type="number" step="1">
+        </label>
+        <label>
+          <span class="field-label">Click radius (m)
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for click radius" aria-describedby="tip-click-radius">?</button>
+              <span id="tip-click-radius" class="help-popover" role="tooltip">How close a workout track must pass a map pin or segment gate to count as a match, in metres. Larger = more hits, looser matching.</span>
+            </span>
+          </span>
+          <input name="click_radius_m" type="number" step="any">
+        </label>
+        <label>
+          <span class="field-label">Rolling window (m)
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for rolling window" aria-describedby="tip-rolling-window">?</button>
+              <span id="tip-rolling-window" class="help-popover" role="tooltip">Default smoothing window along the route for chart metrics (metres). Larger = smoother curves, less noise; smaller = more detail.</span>
+            </span>
+          </span>
+          <input name="rolling_window_m" type="number" step="any">
+        </label>
+        <label>
+          <span class="field-label">Similarity threshold
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for similarity threshold" aria-describedby="tip-similarity">?</button>
+              <span id="tip-similarity" class="help-popover" role="tooltip">Minimum shared-ground coverage (0–1) for the Similar activities list. Higher = stricter matches (e.g. 0.90 means about 90% overlap).</span>
+            </span>
+          </span>
+          <input name="similarity_threshold" type="number" step="any" min="0" max="1">
+        </label>
+        <label>
+          <span class="field-label">Site access
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for site access" aria-describedby="tip-public-read">?</button>
+              <span id="tip-public-read" class="help-popover" role="tooltip">Public: anyone can open the dashboard and view workouts. Key required: a read key is needed to open the site. Write and admin actions always need a key.</span>
+            </span>
+          </span>
+          <select name="public_read">
+            <option value="0">Key required to view</option>
+            <option value="1">Public — anyone can view</option>
+          </select>
+        </label>
+        <label>
+          <span class="field-label">Header label
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for header label" aria-describedby="tip-site-eyebrow">?</button>
+              <span id="tip-site-eyebrow" class="help-popover" role="tooltip">Small label above the main title in the header (e.g. brand name).</span>
+            </span>
+          </span>
+          <input name="site_eyebrow" type="text" maxlength="40">
+        </label>
+        <label>
+          <span class="field-label">Header title
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for header title" aria-describedby="tip-site-title">?</button>
+              <span id="tip-site-title" class="help-popover" role="tooltip">Main title in the header and browser tab.</span>
+            </span>
+          </span>
+          <input name="site_title" type="text" maxlength="80">
+        </label>
+        <div class="settings-span color-field">
+          <span class="field-label">Activity colour
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Help for activity colour" aria-describedby="tip-activity-color">?</button>
+              <span id="tip-activity-color" class="help-popover" role="tooltip">Colour used for activity tracks on the maps, density lines, and related highlights. Pick a swatch, use the colour picker, or enter #hex / rgb(r,g,b).</span>
+            </span>
+          </span>
+          <div class="color-picker-row">
+            <div id="activity-color-swatches" class="color-swatches" role="listbox" aria-label="Activity colour palette"></div>
+            <input id="activity-color-picker" type="color" value="#fd7121" aria-label="Activity colour picker">
+            <input id="activity-color-text" name="activity_color" type="text" maxlength="32" placeholder="#fd7121 or rgb(253, 113, 33)" aria-label="Activity colour code" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <button type="submit">Save settings</button>
+      </form>
+      <p id="settings-note" class="hint" hidden></p>
+      <h3 class="admin-subhead">Pack processing (read-only)</h3>
+      <div id="pack-processing" class="counts"></div>
+    </section>
+    <section class="admin-card">
+      <h2>Access keys</h2>
+      <form id="key-create-form" class="key-form">
+        <label>Label <input name="label" type="text" maxlength="80" required></label>
+        <label>Role
+          <select name="role">
+            <option value="readonly">Read-only</option>
+            <option value="write">Read + write</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <button type="submit">Create key</button>
+      </form>
+      <p id="key-plain-note" class="hint" hidden></p>
+      <ul id="key-list" class="pin-list"></ul>
+    </section>
+    <section class="admin-card">
+      <h2>Export / import</h2>
+      <p class="hint">Exports settings, keys, and saved segments only — not activity data.</p>
+      <div class="admin-actions">
+        <button id="btn-export" type="button">Export config</button>
+        <label class="upload">Import config JSON
+          <input id="import-file" type="file" accept=".json,application/json">
+        </label>
+      </div>
+      <p id="import-note" class="hint" hidden></p>
+    </section>
+  </div>
+
+  <script src="__WD_BASE__/assets/vendor/leaflet/leaflet.js"></script>
+  <script src="__WD_BASE__/assets/vendor/chart.umd.min.js"></script>
+  <script src="__WD_BASE__/assets/app.js"></script>
+</body>
+</html>
+

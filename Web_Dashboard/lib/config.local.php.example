@@ -1,0 +1,8 @@
+<?php
+// Optional. Copy to config.local.php only if auto-detect of the URL base is wrong.
+// No trailing slash. Example for https://host/run/ :
+//   define('WD_BASE_PATH', '/run');
+//
+// After renaming the publish folder, prefer updating RewriteBase in public/.htaccess
+// and deleting config.local.php so wd_detect_base_path() can follow the new path.
+define('WD_BASE_PATH', '/run');

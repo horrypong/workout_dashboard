@@ -1,0 +1,25 @@
+Options -Indexes
+RewriteEngine On
+# Must match the URL path of this folder (no host). Examples:
+#   https://host/run/          → RewriteBase /run/
+#   https://host/training/     → RewriteBase /training/
+#   domain-root docroot        → RewriteBase /
+# The PHP app auto-detects WD_BASE_PATH; only override via lib/config.local.php if needed.
+RewriteBase /activity/
+
+# Route API to front controller
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^api(?:/.*)?$ api/index.php [L,QSA]
+
+# Block direct access to storage/lib when they sit under the web tree (flat layout).
+# NC covers case variants on misconfigured hosts; Linux already treats paths as case-sensitive.
+RewriteRule ^storage(/|$) - [F,L,NC]
+RewriteRule ^lib(/|$) - [F,L,NC]
+# If sensitive files were ever misplaced next to index.php, refuse them too.
+RewriteRule ^(settings|keys|segments|meta|activity_labels|login_attempts)\.json$ - [F,L,NC]
+RewriteRule ^(catalog\.json\.gz|secret\.bin|BOOTSTRAP_KEY\.txt)$ - [F,L,NC]
+
+# SPA / login shell
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [L]

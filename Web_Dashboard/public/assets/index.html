@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training dashboard</title>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <p class="eyebrow">Suunto</p>
+        <h1>Training dashboard</h1>
+      </div>
+    </div>
+    <p id="status-line" class="status-line">Loading workouts…</p>
+    <nav>
+      <button id="nav-activity" class="nav active" type="button">Activity</button>
+      <button id="nav-segment" class="nav" type="button">Segment</button>
+      <button id="nav-admin" class="nav" type="button">Admin</button>
+    </nav>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+
+  <div id="workspace" class="workspace">
+    <aside class="filters">
+      <div class="filter-head">
+        <h2>Filters</h2>
+        <button id="clear-filters" type="button" class="text-button">Reset</button>
+      </div>
+      <div class="filter-row cols-3">
+        <label>Date from <input id="date-from" type="date"></label>
+        <label>Date to <input id="date-to" type="date"></label>
+        <div class="type-filter">
+          <span id="type-label">Activity type</span>
+          <button id="type-toggle" type="button" aria-haspopup="listbox" aria-expanded="false">All types</button>
+          <div id="type-list" class="type-menu" role="listbox" hidden></div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head"><span>Distance</span><span id="dist-readout"></span></div>
+          <div class="dual" id="dist-dual">
+            <div class="dual-track"></div>
+            <input id="dist-min" class="dual-min" type="range" aria-label="Distance minimum" min="0" max="1" step="0.1" value="0">
+            <input id="dist-max" class="dual-max" type="range" aria-label="Distance maximum" min="0" max="1" step="0.1" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head"><span>Duration</span><span id="dur-readout"></span></div>
+          <div class="dual" id="dur-dual">
+            <div class="dual-track"></div>
+            <input id="dur-min" class="dual-min" type="range" aria-label="Duration minimum" min="0" max="1" step="1" value="0">
+            <input id="dur-max" class="dual-max" type="range" aria-label="Duration maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head"><span>Ascent</span><span id="asc-readout"></span></div>
+          <div class="dual" id="asc-dual">
+            <div class="dual-track"></div>
+            <input id="asc-min" class="dual-min" type="range" aria-label="Ascent minimum" min="0" max="1" step="1" value="0">
+            <input id="asc-max" class="dual-max" type="range" aria-label="Ascent maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head"><span>Descent</span><span id="desc-readout"></span></div>
+          <div class="dual" id="desc-dual">
+            <div class="dual-track"></div>
+            <input id="desc-min" class="dual-min" type="range" aria-label="Descent minimum" min="0" max="1" step="1" value="0">
+            <input id="desc-max" class="dual-max" type="range" aria-label="Descent maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <div class="filter-row cols-2">
+        <div class="range-filter">
+          <div class="range-head"><span>Average temperature</span><span id="temp-readout"></span></div>
+          <div class="dual" id="temp-dual">
+            <div class="dual-track"></div>
+            <input id="temp-min" class="dual-min" type="range" aria-label="Average temperature minimum" min="0" max="1" step="0.5" value="0">
+            <input id="temp-max" class="dual-max" type="range" aria-label="Average temperature maximum" min="0" max="1" step="0.5" value="1">
+          </div>
+        </div>
+        <div class="range-filter">
+          <div class="range-head"><span>Average heart rate</span><span id="hr-readout"></span></div>
+          <div class="dual" id="hr-dual">
+            <div class="dual-track"></div>
+            <input id="hr-min" class="dual-min" type="range" aria-label="Average heart rate minimum" min="0" max="1" step="1" value="0">
+            <input id="hr-max" class="dual-max" type="range" aria-label="Average heart rate maximum" min="0" max="1" step="1" value="1">
+          </div>
+        </div>
+      </div>
+      <p class="hint">A full temperature or heart-rate span also keeps workouts that have no reading.</p>
+      <div id="map-locations">
+        <div class="pin-head">
+          <h2>Locations</h2>
+          <button id="clear-pins" type="button" class="text-button">Clear</button>
+        </div>
+        <p class="hint">Click the map to drop a pin. Further clicks add pins. A workout must pass through every pin.</p>
+        <ul id="pin-list" class="pin-list"></ul>
+      </div>
+      <div id="segment-locations" hidden>
+        <div class="pin-head">
+          <div class="pin-head-title">
+            <h2>Segment</h2>
+            <span class="help-wrap">
+              <button type="button" class="help-btn" aria-label="Segment help" aria-describedby="segment-help-tip">?</button>
+              <span id="segment-help-tip" class="help-popover" role="tooltip">Click the map in order. The first pin is the start and the last is the finish; workouts must pass them in that direction. To cover a loop or out-and-back (for example A→B→C→B→A), drop the revisited places again in order, or use Mirror after the outbound pins.</span>
+            </span>
+          </div>
+          <div class="pin-head-actions">
+            <button id="segment-mirror" type="button" class="text-button" hidden title="Append the return leg so an out-and-back like A→B→C→B→A can match">Mirror</button>
+            <button id="segment-add" type="button" class="text-button" hidden>Add</button>
+            <button id="clear-segment-pins" type="button" class="text-button">Clear</button>
+          </div>
+        </div>
+        <div id="segment-save" class="segment-save" hidden>
+          <input id="segment-name" type="text" maxlength="80" placeholder="Segment name" aria-label="Segment name">
+          <textarea id="segment-description" maxlength="500" rows="2" placeholder="Description" aria-label="Description"></textarea>
+          <label class="save-filters"><input id="segment-save-filters" type="checkbox"> Save current filters</label>
+        </div>
+        <div id="segment-dist-filter" class="range-filter" hidden>
+          <div class="range-head">
+            <span>Segment distance</span>
+            <span class="range-vals" id="segdist-readout">
+              <input id="segdist-lo-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Segment distance minimum value" disabled>
+              <span class="range-sep">–</span>
+              <input id="segdist-hi-input" class="range-num" type="number" step="0.1" inputmode="decimal" aria-label="Segment distance maximum value" disabled>
+              <span class="range-unit">km</span>
+            </span>
+          </div>
+          <div class="dual" id="segdist-dual">
+            <div class="dual-track"></div>
+            <input id="segdist-min" class="dual-min" type="range" aria-label="Segment distance minimum" min="0" max="1" step="0.1" value="0" disabled>
+            <input id="segdist-max" class="dual-max" type="range" aria-label="Segment distance maximum" min="0" max="1" step="0.1" value="1" disabled>
+          </div>
+          <p class="hint">Filters efforts by how far they run on this segment. Available once start and finish are set.</p>
+        </div>
+        <ul id="segment-pin-list" class="pin-list"></ul>
+        <p id="segment-save-note" class="hint" hidden></p>
+        <div class="pin-head">
+          <h2>Saved</h2>
+        </div>
+        <input id="saved-segment-search" class="saved-search" type="search" placeholder="Search name or description" aria-label="Search saved segments">
+        <ul id="saved-segment-list" class="pin-list"></ul>
+        <div id="saved-segment-pages" class="saved-pages" hidden>
+          <button id="saved-segment-prev" type="button" class="text-button">Previous</button>
+          <span id="saved-segment-page"></span>
+          <button id="saved-segment-next" type="button" class="text-button">Next</button>
+        </div>
+      </div>
+    </aside>
+
+    <section id="view-map" class="stage">
+      <div class="map-wrap">
+        <div id="map"></div>
+        <p class="legend">Thicker lines are stretches you repeat.</p>
+      </div>
+      <section id="results" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="result-title">Routes through these locations</h2>
+          <p id="result-count"></p>
+        </div>
+        <div class="table-wrap">
+          <table id="result-table">
+            <thead>
+              <tr>
+                <th><button type="button" data-sort="date">Date</button></th>
+                <th><button type="button" data-sort="name">Activity name</button></th>
+                <th><button type="button" data-sort="duration_s">Duration</button></th>
+                <th><button type="button" data-sort="distance_m">Distance</button></th>
+                <th><button type="button" data-sort="ascent_m">Total ascent</button></th>
+                <th><button type="button" data-sort="avg_hr">Avg heart rate</button></th>
+                <th><button type="button" data-sort="avg_speed_mps">Avg speed</button></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+      <section id="route-panel" class="panel route-panel" hidden>
+        <div class="panel-head">
+          <button id="route-back" type="button" class="text-button">Back</button>
+          <div>
+            <h2 id="route-title"></h2>
+            <p id="route-stats" class="route-stats"></p>
+          </div>
+        </div>
+        <div class="route-grid">
+          <div class="chart-column">
+            <div class="overlay-bar">
+              <span>Overlay up to two</span>
+              <label><input type="checkbox" value="speed"> Speed</label>
+              <label><input type="checkbox" value="pace"> Pace</label>
+              <label><input type="checkbox" value="hr"> Heart rate</label>
+              <label><input type="checkbox" value="ascent"> Ascent speed</label>
+              <label><input type="checkbox" value="descent"> Descent speed</label>
+              <label><input type="checkbox" value="temp"> Temperature</label>
+              <label class="bench-metric"><input type="radio" name="bench-metric" value="pace" checked> Pace</label>
+              <label class="bench-metric"><input type="radio" name="bench-metric" value="hr"> Heart rate</label>
+              <label class="window-label">Smoothing
+                <input id="window-range" type="range" min="50" max="1000" step="10">
+                <span id="window-label">200 m</span>
+              </label>
+            </div>
+            <div class="chart-box"><canvas id="chart"></canvas></div>
+            <div id="benchmark-summary" class="benchmark" hidden></div>
+          </div>
+          <aside class="similar">
+            <div class="panel-head">
+              <h2>Similar activities</h2>
+              <button id="clear-benchmark" type="button" class="text-button" hidden>Clear benchmark</button>
+            </div>
+            <p class="hint similar-hint">90% of the same ground, either direction. Fastest first. Click an activity to set it as the Benchmark against the Target.</p>
+            <div id="similar-list" class="similar-list"></div>
+          </aside>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-segment" class="stage" hidden>
+      <div class="map-wrap">
+        <div id="segment-map"></div>
+        <p class="legend">Thicker lines are stretches you repeat.</p>
+      </div>
+      <section id="segment-results" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="segment-results-title">Activities on this segment</h2>
+          <p id="segment-count"></p>
+        </div>
+        <div class="table-wrap">
+          <table id="segment-table">
+            <thead>
+              <tr>
+                <th><button type="button" data-sort="segment_distance_m">Distance</button></th>
+                <th><button type="button" data-sort="date">Date</button></th>
+                <th><button type="button" data-sort="name">Activity name</button></th>
+                <th><button type="button" data-sort="segment_duration_s" aria-sort="ascending">Duration</button></th>
+                <th><button type="button" data-sort="segment_pace_min_km">Pace</button></th>
+                <th><button type="button" data-sort="segment_ascent_m">Ascent</button></th>
+                <th><button type="button" data-sort="segment_descent_m">Descent</button></th>
+                <th><button type="button" data-sort="segment_avg_hr">Avg. heart rate</button></th>
+                <th><button type="button" data-sort="segment_avg_temp_c">Avg. temperature</button></th>
+                <th><button type="button" data-sort="distance_m">Activity distance</button></th>
+                <th><button type="button" data-sort="duration_s">Activity duration</button></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </div>
+
+  <div id="view-admin" class="admin" hidden>
+    <section class="admin-card">
+      <h2>Ingest workouts</h2>
+      <p id="admin-path" class="path"></p>
+      <p class="hint">Copy new <code>.gpx</code> and <code>.fit</code> pairs into that folder, or upload them here. Only a file that changed is read again.</p>
+      <div class="admin-actions">
+        <button id="btn-scan" type="button">Ingest new files</button>
+        <button id="btn-rebuild" type="button" class="secondary">Rebuild cache</button>
+        <button id="btn-remove" type="button" class="secondary">Remove missing</button>
+      </div>
+      <form id="upload-form">
+        <label class="upload">Upload GPX and FIT
+          <input id="upload-files" type="file" accept=".gpx,.fit" multiple>
+        </label>
+        <button id="btn-upload" type="submit">Upload and ingest</button>
+      </form>
+      <div class="progress-track" aria-hidden="true"><div id="admin-progress"></div></div>
+      <p id="admin-file" class="hint"></p>
+      <div id="admin-counts" class="counts"></div>
+      <div id="admin-summary"></div>
+      <pre id="admin-log" class="log"></pre>
+    </section>
+  </div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
