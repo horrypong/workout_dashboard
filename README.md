@@ -4,6 +4,12 @@ PHP activity dashboard with a local Python converter. No database server require
 
 **New to this project?** Start with the step-by-step guide: **[Setup and Installation.md](Setup%20and%20Installation.md)** (convert workouts, then publish the dashboard).
 
+## Interface 
+![Search activities by dropping a pin](https://lh3.googleusercontent.com/pw/AP1GczNj8zuEKfAgVJcfFF7ITuZi_LDT2ukDaM3SRsmWqGfwQzoUBbPlk4Kvcrs-R5ULk-jCiJRlqKopcJfQIE2R6elEeaRlm9qJyNOcSG4orIVUebM-v6xHnZ91fuZdKmkrxFVSg4hIwO4eg4JGTp9bt4WJ6A=w947-h953-s-no-gm?authuser=2)
+![View activity](https://lh3.googleusercontent.com/pw/AP1GczMzBdKc3KQ-BTkIerhSqb_fbjmCBgSu2SqP_PoArUs1E3iFIuwObH833AfqcTgvf0UufAvLcviSMqeCdmDZqgG_m2BFFghuyA5WEaq_1-FxhvBjopDF-FdNpXREIKbDBGqfGqKyi8aueStvdbMLn_83Lw=w939-h952-s-no-gm?authuser=2)
+![Benchmark with similar activities](https://lh3.googleusercontent.com/pw/AP1GczMzBdKc3KQ-BTkIerhSqb_fbjmCBgSu2SqP_PoArUs1E3iFIuwObH833AfqcTgvf0UufAvLcviSMqeCdmDZqgG_m2BFFghuyA5WEaq_1-FxhvBjopDF-FdNpXREIKbDBGqfGqKyi8aueStvdbMLn_83Lw=w939-h952-s-no-gm?authuser=2)
+![Identify similar segments](https://lh3.googleusercontent.com/pw/AP1GczMdQeU7J83oWCC_-MauB9lEWntq6UgwRK7UluqaIdmklooLesPpg89sTHILKizXrRIqc0ag6IRO3x4b3EgY8VHGUUEtElQDhPyYXwuLEyW_Z_j_WjyYQ5Bf_uUjRM4JmdURejyIFDDwH2hvUFSkzbensg=w955-h953-s-no-gm?authuser=2)
+
 ## Layout
 
 | Path | Role |
