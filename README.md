@@ -57,6 +57,7 @@ These values are used during conversion. After changing them, re-convert (use `-
 | `series_max_points` | `2500` | Max points in `series.bin` (charts / segments) |
 | `min_track_points` | `10` | Reject activities with fewer GPS points after cleaning |
 | `min_distance_m` | `200` | Reject tracks whose GPS path length is shorter than this (metres) |
+| `local_tz` | `Asia/Hong_Kong` | IANA timezone for local date/time and stem timestamps when FIT has no start time |
 
 Live dashboard settings are **not** in `config.ini`. Change them in Admin: map centre/zoom, click radius, rolling window, similarity threshold, site access, branding, activity colour. On first create or `--settings-from`, the converter seeds fixed defaults for those into `settings.json` and copies the processing knobs above.
 
@@ -84,7 +85,7 @@ python convert.py --input "..\workouts" --config config.ini
 
 `--input` may be a folder, a `.gpx`/`.fit` file, or a stem path without extension. Both `.gpx` and `.fit` with the same stem are required. The activity id is that stem (e.g. `2020-01-01_12.00.00-running`).
 
-Filename timestamps (`YYYY-MM-DD_HH.MM.SS`) are treated as a fixed local timezone when FIT has no start time.
+Filename timestamps (`YYYY-MM-DD_HH.MM.SS`) use `local_tz` from `config.ini` when FIT has no start time.
 
 ### Directory vs single-file
 

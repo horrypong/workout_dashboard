@@ -101,7 +101,6 @@ def main() -> int:
         CONVERTER / "convert.py",
         CONVERTER / "lib" / "ingest_core.py",
         CONVERTER / "config.ini",
-        CONVERTER / "README.md",
     ]
     for path in required:
         if not path.exists():

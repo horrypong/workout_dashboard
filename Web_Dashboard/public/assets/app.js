@@ -87,6 +87,7 @@ const PACK_PROCESSING_TIPS = {
   series: "Max series points stored per activity for charts and segments.",
   points: "Minimum GPS points required for an activity to be kept at convert time.",
   distance: "Minimum GPS path length required for an activity to be kept at convert time.",
+  timezone: "Local IANA timezone used for activity dates and filename timestamps at convert time.",
 };
 
 const RANGE_SPECS = [
@@ -132,6 +133,8 @@ const state = {
   cursor: null,
   compareCursor: null,
   indexing: false,
+  polylinesLoaded: false,
+  polylinesLoading: false,
   pollTimer: null,
   queryTimer: null,
   rangeTouched: {},
@@ -262,8 +265,22 @@ function decodePolyline(encoded) {
 }
 
 function latlngsFor(activity) {
+  if (!activity || !activity.polyline) return activity && activity._latlngs ? activity._latlngs : [];
   if (!activity._latlngs) activity._latlngs = decodePolyline(activity.polyline || "");
   return activity._latlngs;
+}
+
+function applyPolyline(activity, polyline) {
+  if (!activity || polyline == null || polyline === "") return;
+  activity.polyline = polyline;
+  delete activity._latlngs;
+  delete activity._start;
+}
+
+function mergePolylineFromDetail(detail) {
+  if (!detail || !detail.id || !detail.polyline) return;
+  const activity = state.byId.get(detail.id);
+  if (activity) applyPolyline(activity, detail.polyline);
 }
 
 function snapBound(value, step, direction) {
@@ -536,6 +553,10 @@ const CITY_CLUSTER_DEG = 0.25;
 
 function activityStart(activity) {
   if (activity._start) return activity._start;
+  if (activity.start_lat != null && activity.start_lon != null) {
+    activity._start = [Number(activity.start_lat), Number(activity.start_lon)];
+    return activity._start;
+  }
   const coords = latlngsFor(activity);
   activity._start = coords.length ? coords[0] : null;
   return activity._start;
@@ -1668,6 +1689,7 @@ async function openRoute(id) {
   const response = await fetch(`/api/activities/${encodeURIComponent(id)}`);
   if (!response.ok) return;
   state.series = await response.json();
+  mergePolylineFromDetail(state.series);
   state.routeId = id;
   state.compareId = null;
   state.compareSeries = null;
@@ -2357,6 +2379,7 @@ async function startBenchmark(match) {
   const response = await fetch(`/api/activities/${encodeURIComponent(match.id)}`);
   if (!response.ok) return;
   state.compareSeries = await response.json();
+  mergePolylineFromDetail(state.compareSeries);
   state.compareId = match.id;
   state.compareReversed = Boolean(match.reversed);
   $("clear-benchmark").hidden = false;
@@ -2544,6 +2567,73 @@ function applyRoleUi() {
   }
 }
 
+function mergePolylinesMap(polylines) {
+  if (!polylines || typeof polylines !== "object") return 0;
+  let applied = 0;
+  for (const activity of state.activities) {
+    if (Object.prototype.hasOwnProperty.call(polylines, activity.id)) {
+      applyPolyline(activity, polylines[activity.id]);
+      applied += 1;
+    }
+  }
+  return applied;
+}
+
+function afterPolylinesReady() {
+  state.polylinesLoaded = true;
+  if (!state.routeId) refreshView();
+  else if (state.density) state.density.redraw();
+  if (state.segmentDensity) state.segmentDensity.redraw();
+}
+
+async function fetchPolylinesPayload() {
+  // Prefer query on /api/catalog — nested /api/catalog/polylines 404s on some hosts.
+  const full = await fetch("/api/catalog?polylines=1", { credentials: "same-origin" });
+  if (full.ok) {
+    const payload = await full.json();
+    const polylines = {};
+    let sawPolyline = false;
+    for (const activity of payload.activities || []) {
+      if (activity && activity.id && activity.polyline) {
+        sawPolyline = true;
+        polylines[activity.id] = activity.polyline;
+        if (activity.start_lat != null && activity.start_lon != null) {
+          const row = state.byId.get(activity.id);
+          if (row) {
+            row.start_lat = activity.start_lat;
+            row.start_lon = activity.start_lon;
+            delete row._start;
+          }
+        }
+      }
+    }
+    if (sawPolyline) return polylines;
+  }
+  const dedicated = await fetch("/api/polylines", { credentials: "same-origin" });
+  if (!dedicated.ok) return null;
+  const payload = await dedicated.json();
+  return payload && payload.polylines ? payload.polylines : null;
+}
+
+async function loadPolylines() {
+  if (state.polylinesLoading || state.polylinesLoaded) return;
+  state.polylinesLoading = true;
+  if (state.view === "activity" && !state.routeId) {
+    $("status-line").textContent = "Loading map tracks…";
+  }
+  try {
+    const polylines = await fetchPolylinesPayload();
+    if (!polylines) return;
+    mergePolylinesMap(polylines);
+    afterPolylinesReady();
+  } finally {
+    state.polylinesLoading = false;
+    if (!state.polylinesLoaded && state.view === "activity" && !state.routeId) {
+      updateStatus(visibleActivities());
+    }
+  }
+}
+
 async function loadCatalog() {
   const response = await fetch("/api/catalog", { credentials: "same-origin" });
   if (response.status === 401) {
@@ -2555,6 +2645,9 @@ async function loadCatalog() {
   state.settings = payload.settings;
   state.activities = payload.activities;
   state.byId = new Map(payload.activities.map((activity) => [activity.id, activity]));
+  state.polylinesLoaded = state.activities.length > 0
+    && state.activities.every((activity) => activity.polyline != null && activity.polyline !== "");
+  state.polylinesLoading = false;
   wireActivityColorControls();
   applySiteBranding(payload.settings);
   if (!state.map) {
@@ -2567,6 +2660,7 @@ async function loadCatalog() {
   renderTypeFilters();
   refreshView();
   setTimeout(() => state.map && state.map.invalidateSize(), 80);
+  if (!state.polylinesLoaded) loadPolylines();
 }
 
 function syncNavHelpLink() {
@@ -2667,6 +2761,7 @@ async function loadAdminPanel() {
         tip("series", `series max ${settings.series_max_points ?? "—"}`),
         tip("points", `min points ${settings.min_track_points ?? "—"}`),
         tip("distance", `min distance ${settings.min_distance_m ?? "—"} m`),
+        tip("timezone", `timezone ${settings.local_tz || "—"}`),
       ].join("");
     }
   }
