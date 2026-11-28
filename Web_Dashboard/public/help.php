@@ -130,31 +130,34 @@ function wd_help_link($helpBase, $section, $label, $current)
 
       <h3>Map</h3>
       <ul>
-        <li>At country zoom, city pins mark places with activities. Click a pin to zoom in.</li>
-        <li>Closer in, thicker density lines show stretches you repeat often.</li>
-        <li>Click the map to drop location pins. A workout must pass through every pin to stay in the results. Use <strong>Clear</strong> under Locations to remove them.</li>
+        <li>Zoomed out, city pins mark places with activities. Click a pin to zoom in.</li>
+        <li>Closer in, thicker lines are stretches you repeat.</li>
+        <li>Click the map to drop a location pin. Further clicks add pins. A workout must pass through every pin. <strong>Clear</strong> under Locations removes them.</li>
       </ul>
 
       <h3>Filters</h3>
       <ul>
-        <li>Search by name, description, type, or date.</li>
-        <li>Narrow by date range, activity type, distance, duration, ascent, descent, temperature, and heart rate.</li>
+        <li>Search matches the activity name and description. Every word must appear.</li>
+        <li>Narrow by date, activity type, distance, duration, ascent, descent, average temperature, and average heart rate. Type a value or use the slider.</li>
         <li>A full temperature or heart-rate span also keeps workouts that have no reading for that metric.</li>
-        <li><strong>Reset</strong> restores default filter ranges.</li>
+        <li><strong>Reset</strong> clears the search, dates, and type selection, and restores every range.</li>
       </ul>
 
       <h3>Results table</h3>
       <ul>
+        <li>The table appears after a search or after at least one location pin.</li>
         <li>Click a column heading to sort. Click a row to open that activity.</li>
-        <li>Activity name and description can be edited on the detail view when you have write access.</li>
+        <li>Twenty activities are shown per page. Use <strong>Previous</strong>, the page number, and <strong>Next</strong>. The count stays on the right.</li>
       </ul>
 
       <h3>Activity detail &amp; benchmarking</h3>
       <ul>
-        <li>Charts show metrics along the route (altitude, speed, pace, heart rate, and more). Pick up to two overlays, and adjust smoothing.</li>
-        <li><strong>Similar activities</strong> lists workouts that cover about the same ground (either direction). Click one to set it as the <strong>Benchmark</strong> against the open activity (<strong>Target</strong>).</li>
-        <li>In benchmarking, the chart shows ahead (+) / behind (−) distance over elapsed time. Pace or heart rate can be compared in the tooltip.</li>
-        <li>Use <strong>Clear benchmark</strong> to leave comparison mode, or <strong>Back</strong> to return to the list.</li>
+        <li>With write access, edit the name and description on the detail view.</li>
+        <li><strong>Export GPX</strong> downloads the open route as a <code>.gpx</code> file, including position, elevation, and time.</li>
+        <li>Charts follow the route. Show up to two of altitude, speed, pace, heart rate, ascent speed, descent speed, and temperature, and adjust smoothing. Use <strong>+</strong> and <strong>−</strong> to zoom, or pinch with two fingers. When zoomed in, drag with the mouse or one finger to move along the route.</li>
+        <li><strong>Similar activities</strong> lists workouts that share enough of the same ground, in either direction, fastest first. The default cutoff is about 90%; an admin can change it with the similarity threshold. Click one to set it as the <strong>Benchmark</strong> against the open activity (<strong>Target</strong>).</li>
+        <li>In benchmarking, the chart shows ahead (+) / behind (−) distance over elapsed time. Compare pace or heart rate in the tooltip.</li>
+        <li><strong>Clear benchmark</strong> leaves comparison mode. <strong>Back</strong> closes the activity and returns to Segment if you opened it from there.</li>
       </ul>
 
 <?php elseif ($section === 'segment'): ?>
@@ -170,20 +173,22 @@ function wd_help_link($helpBase, $section, $label, $current)
 
       <h3>Name, filters &amp; distance</h3>
       <ul>
-        <li>With at least two pins, choose <strong>Add</strong>, enter a name (and optional description), then <strong>Save</strong>.</li>
+        <li>With at least two pins and write access, choose <strong>Add</strong>, enter a name (and optional description), then <strong>Save</strong>.</li>
+        <li>Saving a loaded segment under the same name updates it. A different name saves a new segment.</li>
         <li><strong>Save current filters</strong> stores the sidebar filters and the <strong>Segment distance</strong> range with the segment.</li>
         <li>Segment distance filters how far each effort runs on the segment, once start and finish are set.</li>
       </ul>
 
       <h3>Saved segments</h3>
       <ul>
-        <li>Search, load, rename, or delete saved segments (write/admin as allowed by your key).</li>
-        <li>Loading a segment restores its pins and any saved filters, including segment distance.</li>
+        <li>Search by name or description. More than 20 matches are split across pages with <strong>Previous</strong> and <strong>Next</strong>.</li>
+        <li><strong>Load</strong> restores the pins and any saved filters, including segment distance. <strong>Edit</strong> changes the name and description. <strong>Edit</strong> and <strong>Delete</strong> need write or admin access.</li>
       </ul>
 
       <h3>Results</h3>
       <ul>
-        <li>The table lists matching efforts. Sort by column headings. Click a row to open that activity (then use Back to return to Segment).</li>
+        <li>The table lists matching efforts. When a saved segment is loaded, the heading includes its name and description.</li>
+        <li>Sort by column headings. Click a row to open that activity, then use <strong>Back</strong> to return to Segment.</li>
       </ul>
 
 <?php else: ?>
@@ -198,16 +203,21 @@ function wd_help_link($helpBase, $section, $label, $current)
 
       <h3>Settings</h3>
       <ul>
-        <li>Map centre, zoom, click radius, rolling window, similarity threshold, site access, header branding, and activity colour.</li>
-        <li><strong>Site access</strong>: public anyone can view, or key required to open the site. Write and admin actions always need a key. Help pages follow the same rule.</li>
-        <li><strong>Activity colour</strong>: palette, colour picker, or `#hex` / <code>rgb(r,g,b)</code> for map tracks and related accents.</li>
+        <li>Map latitude, longitude, and zoom, click radius, rolling window, similarity threshold, site access, header label, header title, and activity colour. <strong>Save settings</strong> applies the live knobs immediately.</li>
+        <li><strong>Site access</strong>: Public — anyone can view, or key required to view. Write and admin actions always need a key. Help pages follow the same rule.</li>
+        <li><strong>Activity colour</strong>: palette, colour picker, or <code>#hex</code> / <code>rgb(r,g,b)</code> for map tracks and related accents.</li>
         <li>Use the <strong>?</strong> next to each field for details. Pack processing values are read-only and come from the last converter run.</li>
       </ul>
 
       <h3>Access keys</h3>
       <ul>
-        <li>Create keys with roles: read-only, read + write, or admin. Rotate or delete keys as needed.</li>
-        <li>Export/import settings, keys, and saved segments (not activity data).</li>
+        <li>Create keys with roles: read-only, read + write, or admin. <strong>Rotate</strong> issues a new secret for that key. <strong>Delete</strong> removes it.</li>
+      </ul>
+
+      <h3>Export / import</h3>
+      <ul>
+        <li><strong>Export config</strong> downloads settings, keys, and saved segments. It does not include activity data.</li>
+        <li><strong>Import config JSON</strong> replaces those same items from an exported file.</li>
       </ul>
 <?php endif; ?>
     </article>

@@ -156,7 +156,8 @@ if (preg_match('#^/api/segments/(\d+)$#', $path, $m)) {
             wd_respond_json(array('detail' => 'Not found'), 404);
         }
         if (isset($row['error'])) {
-            wd_respond_json(array('detail' => 'Conflict'), 409);
+            $detail = $row['error'] === 'name' ? 'Name invalid or already used' : 'Invalid points';
+            wd_respond_json(array('detail' => $detail), 409);
         }
         wd_respond_json($row);
     }

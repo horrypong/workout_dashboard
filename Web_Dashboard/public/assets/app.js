@@ -115,8 +115,10 @@ const state = {
   enabledTypes: new Set(),
   pins: [],
   pinIds: null,
+  queryToken: 0,
   sortKey: "date",
   sortDir: "desc",
+  resultsPage: 1,
   routeId: null,
   routeReturnView: null,
   series: null,
@@ -379,7 +381,10 @@ function commitRangeInput(spec, which) {
     }, 80);
     return;
   }
-  state.filterTimer = setTimeout(refreshView, 80);
+  state.filterTimer = setTimeout(() => {
+    state.resultsPage = 1;
+    refreshView();
+  }, 80);
 }
 
 function syncRangeBounds() {
@@ -428,7 +433,10 @@ function onRangeInput(spec, event) {
     }, 80);
     return;
   }
-  state.filterTimer = setTimeout(refreshView, 80);
+  state.filterTimer = setTimeout(() => {
+    state.resultsPage = 1;
+    refreshView();
+  }, 80);
 }
 
 function defaultActivityName(activity) {
@@ -505,12 +513,9 @@ function passesAttributes(activity, filters) {
       activityDisplayName(activity),
       activityUserDescription(activity),
       activity.description,
-      activity.date,
-      activity.time,
-      formatType(activity.type),
-      activity.id,
     ].filter(Boolean).join(" ").toLowerCase();
-    if (!haystack.includes(filters.search)) return false;
+    const tokens = filters.search.split(/\s+/).filter(Boolean);
+    if (tokens.some((token) => !haystack.includes(token))) return false;
   }
   if (filters.dateFrom && (activity.date || "") < filters.dateFrom) return false;
   if (filters.dateTo && (activity.date || "") > filters.dateTo) return false;
@@ -784,7 +789,15 @@ function removePin(id) {
   state.map.removeLayer(pin.marker);
   state.map.removeLayer(pin.circle);
   renderPins();
-  scheduleQuery();
+  if (!state.pins.length) {
+    showAllActivities();
+    return;
+  }
+  // Ask again immediately. A workout only has to pass the pins that are still down,
+  // so the map can gain activities. The new request also retires any older reply.
+  clearTimeout(state.queryTimer);
+  state.queryTimer = null;
+  runQuery(state.queryToken += 1);
 }
 
 function clearPins() {
@@ -793,7 +806,15 @@ function clearPins() {
     state.map.removeLayer(pin.circle);
   }
   state.pins = [];
+  showAllActivities();
+}
+
+function showAllActivities() {
+  clearTimeout(state.queryTimer);
+  state.queryTimer = null;
+  state.queryToken += 1;
   state.pinIds = null;
+  state.resultsPage = 1;
   renderPins();
   refreshView();
 }
@@ -817,12 +838,15 @@ function renderPins() {
 
 function scheduleQuery() {
   clearTimeout(state.queryTimer);
-  state.queryTimer = setTimeout(runQuery, 200);
+  const token = (state.queryToken += 1);
+  state.queryTimer = setTimeout(() => runQuery(token), 200);
 }
 
-async function runQuery() {
+async function runQuery(token) {
+  if (token !== state.queryToken) return;
   if (!state.pins.length) {
     state.pinIds = null;
+    state.resultsPage = 1;
     refreshView();
     return;
   }
@@ -834,9 +858,12 @@ async function runQuery() {
       radius_m: state.settings.click_radius_m,
     }),
   });
+  if (token !== state.queryToken || !state.pins.length) return;
   if (!response.ok) return;
   const payload = await response.json();
-  state.pinIds = new Set(payload.ids);
+  if (token !== state.queryToken || !state.pins.length) return;
+  state.pinIds = new Set(payload.ids || []);
+  state.resultsPage = 1;
   refreshView();
 }
 
@@ -1287,7 +1314,7 @@ function renderSavedSegments() {
     );
     if (canWrite()) {
       actions.append(
-        savedAction("Rename", () => startRenameSegment(segment, name)),
+        savedAction("Edit", () => startEditSegment(segment, item)),
         savedAction("Delete", () => deleteSavedSegment(segment)),
       );
     }
@@ -1441,55 +1468,95 @@ function loadSavedSegment(segment) {
   updateSegmentResultsHeading();
 }
 
-function startRenameSegment(segment, nameNode) {
-  const input = document.createElement("input");
-  input.className = "saved-rename";
-  input.value = segment.name;
-  input.maxLength = 80;
-  input.setAttribute("aria-label", "Segment name");
-  nameNode.replaceWith(input);
-  input.focus();
-  input.select();
+function startEditSegment(segment, item) {
+  const editor = document.createElement("div");
+  editor.className = "saved-edit";
+  const nameInput = document.createElement("input");
+  nameInput.className = "saved-rename";
+  nameInput.type = "text";
+  nameInput.maxLength = 80;
+  nameInput.value = segment.name;
+  nameInput.setAttribute("aria-label", "Segment name");
+  const descriptionInput = document.createElement("textarea");
+  descriptionInput.className = "saved-edit-description";
+  descriptionInput.maxLength = 500;
+  descriptionInput.rows = 2;
+  descriptionInput.value = segment.description || "";
+  descriptionInput.placeholder = "Description";
+  descriptionInput.setAttribute("aria-label", "Segment description");
+  const actions = document.createElement("span");
+  actions.className = "saved-edit-actions";
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "text-button";
+  save.textContent = "Save";
+  const cancelButton = document.createElement("button");
+  cancelButton.type = "button";
+  cancelButton.className = "text-button";
+  cancelButton.textContent = "Cancel";
+  actions.append(save, cancelButton);
+  editor.append(nameInput, descriptionInput, actions);
+  item.classList.add("is-editing");
+  item.replaceChildren(editor);
+  showSegmentNote("");
+  nameInput.focus();
+  nameInput.select();
   let closed = false;
+  let saving = false;
   const cancel = () => {
-    if (closed) return;
+    if (closed || saving) return;
     closed = true;
+    showSegmentNote("");
     renderSavedSegments();
   };
   const commit = async () => {
-    if (closed) return;
-    const next = input.value.trim();
-    if (!next || next === segment.name) {
+    if (closed || saving) return;
+    const nextName = nameInput.value.trim();
+    const nextDescription = descriptionInput.value.trim();
+    if (!nextName) {
+      showSegmentNote("Enter a segment name");
+      nameInput.focus();
+      return;
+    }
+    const currentDescription = (segment.description || "").trim();
+    if (nextName === segment.name && nextDescription === currentDescription) {
       cancel();
       return;
     }
-    closed = true;
+    saving = true;
+    save.disabled = true;
     const response = await fetch(`/api/segments/${segment.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: next }),
+      body: JSON.stringify({ name: nextName, description: nextDescription }),
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      showSegmentNote(error.detail || "Could not rename this segment");
-      renderSavedSegments();
+      showSegmentNote(error.detail || "Could not update this segment");
+      saving = false;
+      save.disabled = false;
       return;
     }
+    closed = true;
     showSegmentNote("");
     state.savedSegmentPage = 1;
     await loadSavedSegments();
     updateSegmentResultsHeading();
   };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commit();
-    } else if (event.key === "Escape") {
+  save.addEventListener("click", () => { commit(); });
+  cancelButton.addEventListener("click", () => cancel());
+  editor.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
       event.preventDefault();
       cancel();
+    } else if (event.key === "Enter" && event.target === nameInput) {
+      event.preventDefault();
+      descriptionInput.focus();
+    } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      commit();
     }
   });
-  input.addEventListener("blur", () => commit());
 }
 
 async function deleteSavedSegment(segment) {
@@ -1560,6 +1627,7 @@ function renderTypeFilters() {
     typeFilterInputs().forEach((input) => { input.checked = on; });
     allInput.indeterminate = false;
     updateTypeLabel();
+    state.resultsPage = 1;
     refreshView();
   });
   allLabel.append(allInput, document.createTextNode("All"));
@@ -1574,6 +1642,7 @@ function renderTypeFilters() {
     input.checked = first || previous.has(type) || !known.has(type);
     input.addEventListener("change", () => {
       updateTypeLabel();
+      state.resultsPage = 1;
       refreshView();
     });
     label.append(input, document.createTextNode(`${formatType(type)} (${counts.get(type)})`));
@@ -1601,7 +1670,10 @@ function refreshView() {
 }
 
 function updateStatus(visible) {
-  if (state.view === "admin") return;
+  if (state.view === "admin") {
+    $("status-line").textContent = "";
+    return;
+  }
   if (state.view === "segment") {
     if (state.segmentPins.length < 2) {
       $("status-line").textContent = "Drop at least two locations, start then finish";
@@ -1619,21 +1691,54 @@ function updateStatus(visible) {
     : `${rows.length.toLocaleString()} of ${state.activities.length.toLocaleString()} activities`;
 }
 
+const RESULTS_PAGE_SIZE = 20;
+
+function hasActiveSearch() {
+  const searchEl = $("filter-search");
+  return Boolean(searchEl && searchEl.value.trim());
+}
+
 function renderTable(rows) {
   const section = $("results");
-  const hide = !state.pins.length || Boolean(state.routeId);
+  const pager = $("result-pages");
+  const showList = state.pins.length > 0 || hasActiveSearch();
+  const hide = !showList || Boolean(state.routeId);
   const changed = section.hidden !== hide;
   if (hide) {
     section.hidden = true;
+    if (pager) pager.hidden = true;
     if (changed && state.map) setTimeout(() => state.map.invalidateSize(), 40);
     return;
   }
   section.hidden = false;
   if (changed && state.map) setTimeout(() => state.map.invalidateSize(), 40);
-  $("result-count").textContent = `${rows.length.toLocaleString()} workouts`;
   const key = state.sortKey;
   const dir = state.sortDir;
   const sorted = rows.slice().sort((left, right) => compareRows(left, right, key, dir));
+  const pages = Math.max(1, Math.ceil(sorted.length / RESULTS_PAGE_SIZE));
+  state.resultsPage = Math.min(Math.max(state.resultsPage || 1, 1), pages);
+  const start = (state.resultsPage - 1) * RESULTS_PAGE_SIZE;
+  const pageRows = sorted.slice(start, start + RESULTS_PAGE_SIZE);
+  if (sorted.length) {
+    const from = start + 1;
+    const to = start + pageRows.length;
+    $("result-count").textContent = sorted.length <= RESULTS_PAGE_SIZE
+      ? `${sorted.length.toLocaleString()} ${sorted.length === 1 ? "activity" : "activities"}`
+      : `${from.toLocaleString()}–${to.toLocaleString()} of ${sorted.length.toLocaleString()} activities`;
+  } else {
+    $("result-count").textContent = "0 activities";
+  }
+  if (pager) {
+    pager.hidden = sorted.length <= RESULTS_PAGE_SIZE;
+    $("result-prev").disabled = state.resultsPage <= 1;
+    $("result-next").disabled = state.resultsPage >= pages;
+    const pageInput = $("result-page-input");
+    if (pageInput) {
+      pageInput.max = String(pages);
+      pageInput.value = String(state.resultsPage);
+      pageInput.disabled = pages <= 1;
+    }
+  }
   document.querySelectorAll("#result-table th button").forEach((button) => {
     const selected = button.dataset.sort === key;
     button.setAttribute("aria-sort", selected ? (dir === "asc" ? "ascending" : "descending") : "none");
@@ -1641,7 +1746,7 @@ function renderTable(rows) {
   const body = $("result-table").querySelector("tbody");
   body.replaceChildren();
   const fragment = document.createDocumentFragment();
-  for (const activity of sorted) {
+  for (const activity of pageRows) {
     const row = document.createElement("tr");
     row.append(
       cell(activity.date || "—"),
@@ -1768,6 +1873,107 @@ function renderRouteHeader() {
     activity.avg_temp_c == null ? null : `${activity.avg_temp_c.toFixed(1)} °C`,
   ].filter(Boolean);
   $("route-stats").textContent = bits.join(" · ");
+}
+
+function xmlEscape(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function gpxStamp(date, time, offsetSeconds) {
+  if (!date) return "";
+  const clock = /^\d{2}:\d{2}:\d{2}$/.test(time || "") ? time : "00:00:00";
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute, second] = clock.split(":").map(Number);
+  if ([year, month, day, hour, minute, second].some((part) => !Number.isFinite(part))) return "";
+  const stamp = new Date(Date.UTC(year, month - 1, day, hour, minute, second) + (Number(offsetSeconds) || 0) * 1000);
+  const pad = (part) => String(part).padStart(2, "0");
+  return `${stamp.getUTCFullYear()}-${pad(stamp.getUTCMonth() + 1)}-${pad(stamp.getUTCDate())}T${pad(stamp.getUTCHours())}:${pad(stamp.getUTCMinutes())}:${pad(stamp.getUTCSeconds())}`;
+}
+
+function routeTrackPoints(activity) {
+  const detail = state.series && state.series.id === (activity && activity.id) ? state.series : null;
+  const series = detail && detail.series;
+  const points = [];
+  if (series && Array.isArray(series.lat) && Array.isArray(series.lon)) {
+    const count = Math.min(series.lat.length, series.lon.length);
+    for (let index = 0; index < count; index += 1) {
+      const latRaw = series.lat[index];
+      const lonRaw = series.lon[index];
+      if (latRaw == null || lonRaw == null) continue;
+      const lat = Number(latRaw);
+      const lon = Number(lonRaw);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const eleRaw = series.ele ? series.ele[index] : null;
+      const offsetRaw = series.time_s ? series.time_s[index] : null;
+      const ele = eleRaw == null ? null : Number(eleRaw);
+      const offset = offsetRaw == null ? null : Number(offsetRaw);
+      points.push({
+        lat,
+        lon,
+        ele: Number.isFinite(ele) ? ele : null,
+        offset: Number.isFinite(offset) ? offset : null,
+      });
+    }
+  }
+  if (!points.length) {
+    const source = activity && activity.polyline ? activity : detail;
+    for (const pair of latlngsFor(source)) {
+      points.push({ lat: pair[0], lon: pair[1], ele: null, offset: null });
+    }
+  }
+  return points;
+}
+
+function gpxFileName(activity, name) {
+  const title = (name || "route").trim() || "route";
+  const dated = activity && activity.date && !title.startsWith(activity.date)
+    ? `${activity.date} ${title}`
+    : title;
+  const safe = dated.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim();
+  return `${safe || "route"}.gpx`;
+}
+
+function buildRouteGpx(activity) {
+  const points = routeTrackPoints(activity);
+  if (!points.length) return null;
+  const name = activityDisplayName(activity) || "Route";
+  const description = activityUserDescription(activity).trim();
+  const type = formatType(activity && (activity.type || activity.activity_type));
+  const rows = points.map((point) => {
+    const ele = point.ele == null ? "" : `<ele>${point.ele.toFixed(1)}</ele>`;
+    const stamp = gpxStamp(activity && activity.date, activity && activity.time, point.offset);
+    const time = stamp ? `<time>${stamp}</time>` : "";
+    return `<trkpt lat="${point.lat.toFixed(6)}" lon="${point.lon.toFixed(6)}">${ele}${time}</trkpt>`;
+  });
+  const xml = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<gpx version="1.1" creator="Training dashboard" xmlns="http://www.topografix.com/GPX/1/1">`,
+    `<metadata><name>${xmlEscape(name)}</name>${description ? `<desc>${xmlEscape(description)}</desc>` : ""}</metadata>`,
+    `<trk><name>${xmlEscape(name)}</name>${type ? `<type>${xmlEscape(type)}</type>` : ""}<trkseg>`,
+    rows.join(""),
+    `</trkseg></trk></gpx>`,
+  ].join("");
+  return { filename: gpxFileName(activity, name), xml };
+}
+
+function exportRouteGpx() {
+  const activity = state.byId.get(state.routeId) || state.series;
+  if (!activity) return;
+  const file = buildRouteGpx(activity);
+  if (!file) return;
+  const blob = new Blob([file.xml], { type: "application/gpx+xml" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function saveRouteMeta() {
@@ -2192,6 +2398,11 @@ function drawSeparationChart(primary, primaryRaw, other, otherRaw) {
       },
     },
   });
+  state.chart.$fullX = {
+    min: state.chart.scales.x.min,
+    max: state.chart.scales.x.max,
+  };
+  syncChartZoomButtons();
 }
 
 function drawChart() {
@@ -2283,6 +2494,279 @@ function drawChart() {
       },
     },
   });
+  state.chart.$fullX = {
+    min: state.chart.scales.x.min,
+    max: state.chart.scales.x.max,
+  };
+  syncChartZoomButtons();
+}
+
+function chartAxisRatio(pixel, area) {
+  const width = Math.max(1, area.right - area.left);
+  return Math.min(1, Math.max(0, (pixel - area.left) / width));
+}
+
+function visibleYRange(chart, axisId, xMin, xMax) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const dataset of chart.data.datasets) {
+    if ((dataset.yAxisID || "y") !== axisId) continue;
+    for (const point of dataset.data || []) {
+      if (!point || point.x == null || point.y == null) continue;
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+      if (point.x < xMin || point.x > xMax) continue;
+      if (point.y < min) min = point.y;
+      if (point.y > max) max = point.y;
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  if (min === max) {
+    const pad = Math.abs(min) * 0.08 || 1;
+    return { min: min - pad, max: max + pad };
+  }
+  const pad = (max - min) * 0.08;
+  return { min: min - pad, max: max + pad };
+}
+
+function setChartXRange(min, max) {
+  const chart = state.chart;
+  const full = chart && chart.$fullX;
+  if (!chart || !full) return;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let lo = Math.min(min, max);
+  let hi = Math.max(min, max);
+  let span = hi - lo;
+  const minSpan = fullSpan / 100;
+  if (span >= fullSpan * 0.995) {
+    lo = full.min;
+    hi = full.max;
+  } else {
+    if (span < minSpan) {
+      const mid = (lo + hi) / 2;
+      span = minSpan;
+      lo = mid - span / 2;
+      hi = mid + span / 2;
+    }
+    if (lo < full.min) {
+      hi += full.min - lo;
+      lo = full.min;
+    }
+    if (hi > full.max) {
+      lo -= hi - full.max;
+      hi = full.max;
+    }
+    lo = Math.max(full.min, lo);
+    hi = Math.min(full.max, hi);
+  }
+  const zoomed = hi - lo < fullSpan * 0.995;
+  chart.options.scales.x.min = zoomed ? lo : full.min;
+  chart.options.scales.x.max = zoomed ? hi : full.max;
+  for (const axisId of Object.keys(chart.options.scales)) {
+    if (axisId === "x") continue;
+    const scale = chart.options.scales[axisId];
+    if (!zoomed) {
+      delete scale.min;
+      delete scale.max;
+      continue;
+    }
+    const range = visibleYRange(chart, axisId, chart.options.scales.x.min, chart.options.scales.x.max);
+    if (!range) continue;
+    if (axisId === "yGap") {
+      range.min = Math.min(range.min, 0);
+      range.max = Math.max(range.max, 0);
+    }
+    scale.min = range.min;
+    scale.max = range.max;
+  }
+  chart.update("none");
+  syncChartZoomButtons();
+}
+
+function zoomChart(factor) {
+  const chart = state.chart;
+  const full = chart && chart.$fullX;
+  if (!chart || !full || !Number.isFinite(factor) || factor <= 0) return;
+  const scale = chart.scales.x;
+  const span = scale.max - scale.min;
+  const center = (scale.min + scale.max) / 2;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let next = span / factor;
+  if (next >= fullSpan) {
+    setChartXRange(full.min, full.max);
+    return;
+  }
+  let min = center - next / 2;
+  let max = center + next / 2;
+  if (min < full.min) {
+    max += full.min - min;
+    min = full.min;
+  }
+  if (max > full.max) {
+    min -= max - full.max;
+    max = full.max;
+  }
+  setChartXRange(min, max);
+}
+
+function applyChartPinch(start, midX, dist) {
+  const chart = state.chart;
+  if (!chart || !start) return;
+  const area = chart.chartArea;
+  const ratio = chartAxisRatio(midX, area);
+  const factor = Math.max(0.05, dist / start.dist);
+  const full = chart.$fullX;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let span = start.span / factor;
+  span = Math.min(fullSpan, Math.max(fullSpan / 100, span));
+  let min = start.anchor - span * ratio;
+  let max = min + span;
+  if (min < full.min) {
+    max += full.min - min;
+    min = full.min;
+  }
+  if (max > full.max) {
+    min -= max - full.max;
+    max = full.max;
+  }
+  setChartXRange(Math.max(full.min, min), Math.min(full.max, max));
+}
+
+function chartIsZoomed() {
+  const chart = state.chart;
+  const full = chart && chart.$fullX;
+  if (!chart || !full || !chart.scales || !chart.scales.x) return false;
+  const span = chart.scales.x.max - chart.scales.x.min;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  return span < fullSpan * 0.995;
+}
+
+function panChartByPixels(deltaPx) {
+  const chart = state.chart;
+  if (!chart || !chartIsZoomed() || !deltaPx) return;
+  const scale = chart.scales.x;
+  const width = Math.max(1, chart.chartArea.right - chart.chartArea.left);
+  const span = scale.max - scale.min;
+  const shift = -deltaPx / width * span;
+  setChartXRange(scale.min + shift, scale.max + shift);
+}
+
+function showChartLocationAt(pixelX) {
+  const chart = state.chart;
+  if (!chart || !chart.scales.x || pixelX == null) return;
+  showLocations(chart.scales.x.getValueForPixel(pixelX));
+}
+
+function syncChartZoomButtons() {
+  const zoomIn = $("chart-zoom-in");
+  const zoomOut = $("chart-zoom-out");
+  if (!zoomIn || !zoomOut) return;
+  const chart = state.chart;
+  const full = chart && chart.$fullX;
+  if (!chart || !full || !chart.scales.x) {
+    zoomIn.disabled = true;
+    zoomOut.disabled = true;
+    return;
+  }
+  const span = chart.scales.x.max - chart.scales.x.min;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  zoomIn.disabled = span <= fullSpan / 100 * 1.05;
+  zoomOut.disabled = span >= fullSpan * 0.995;
+  const canvas = $("chart");
+  if (canvas) canvas.classList.toggle("chart-can-pan", !zoomOut.disabled);
+}
+
+function bindChartZoom() {
+  const canvas = $("chart");
+  const zoomIn = $("chart-zoom-in");
+  const zoomOut = $("chart-zoom-out");
+  if (!canvas || canvas.dataset.zoomBound) return;
+  canvas.dataset.zoomBound = "1";
+  if (zoomIn) zoomIn.addEventListener("click", () => zoomChart(1.6));
+  if (zoomOut) zoomOut.addEventListener("click", () => zoomChart(1 / 1.6));
+  const active = new Map();
+  let pinch = null;
+  let drag = null;
+  const locate = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+  const snapshot = () => {
+    const chart = state.chart;
+    if (!chart || active.size < 2) return null;
+    const pts = [...active.values()];
+    const area = chart.chartArea;
+    const mid = (pts[0].x + pts[1].x) / 2;
+    const ratio = chartAxisRatio(mid, area);
+    const scale = chart.scales.x;
+    return {
+      dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+      anchor: scale.min + (scale.max - scale.min) * ratio,
+      span: scale.max - scale.min,
+    };
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const pos = locate(event);
+    active.set(event.pointerId, pos);
+    if (active.size >= 2) {
+      drag = null;
+      canvas.classList.remove("chart-panning");
+      event.preventDefault();
+      pinch = snapshot();
+      return;
+    }
+    if (chartIsZoomed()) {
+      drag = { pointerId: event.pointerId, lastX: pos.x, originX: pos.x, panning: false };
+    }
+  }, { passive: false });
+  canvas.addEventListener("pointermove", (event) => {
+    if (!active.has(event.pointerId)) return;
+    const pos = locate(event);
+    active.set(event.pointerId, pos);
+    if (active.size >= 2 && pinch) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const pts = [...active.values()];
+      const mid = (pts[0].x + pts[1].x) / 2;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      applyChartPinch(pinch, mid, dist);
+      return;
+    }
+    if (!drag || drag.pointerId !== event.pointerId || active.size !== 1 || !chartIsZoomed()) return;
+    if (!drag.panning) {
+      if (Math.abs(pos.x - drag.originX) < 4) return;
+      drag.panning = true;
+      canvas.classList.add("chart-panning");
+      try {
+        if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+      } catch (error) {
+        /* A pointer that is already gone cannot be captured; sliding still works. */
+      }
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    panChartByPixels(pos.x - drag.lastX);
+    drag.lastX = pos.x;
+    showChartLocationAt(pos.x);
+  }, { passive: false });
+  const release = (event) => {
+    active.delete(event.pointerId);
+    if (drag && drag.pointerId === event.pointerId) {
+      drag = null;
+      canvas.classList.remove("chart-panning");
+    }
+    try {
+      if (canvas.hasPointerCapture && canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+    } catch (error) {
+      /* Capture may already have been released with the pointer. */
+    }
+    if (active.size < 2) pinch = null;
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  syncChartZoomButtons();
 }
 
 function positionAtTime(track, elapsed) {
@@ -3023,6 +3507,7 @@ function bindEvents() {
   ["date-from", "date-to"].forEach((id) => {
     $(id).addEventListener("input", () => {
       constrainDateInputs();
+      state.resultsPage = 1;
       refreshView();
     });
     $(id).addEventListener("change", constrainDateInputs);
@@ -3073,6 +3558,7 @@ function bindEvents() {
     $("date-to").value = "";
     if ($("filter-search")) $("filter-search").value = "";
     state.rangeTouched = {};
+    state.resultsPage = 1;
     syncRangeBounds();
     syncSegmentDistFilter();
     typeFilterInputs().forEach((input) => { input.checked = true; });
@@ -3083,7 +3569,45 @@ function bindEvents() {
     let searchTimer = null;
     $("filter-search").addEventListener("input", () => {
       if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => refreshView(), 160);
+      searchTimer = setTimeout(() => {
+        state.resultsPage = 1;
+        refreshView();
+      }, 160);
+    });
+  }
+  if ($("result-prev")) {
+    $("result-prev").addEventListener("click", () => {
+      if (state.resultsPage <= 1) return;
+      state.resultsPage -= 1;
+      refreshView();
+    });
+  }
+  if ($("result-next")) {
+    $("result-next").addEventListener("click", () => {
+      state.resultsPage += 1;
+      refreshView();
+    });
+  }
+  if ($("result-page-input")) {
+    const jumpToPage = () => {
+      const input = $("result-page-input");
+      const pages = Math.max(1, Math.ceil(visibleActivities().length / RESULTS_PAGE_SIZE));
+      let page = Number.parseInt(input.value, 10);
+      if (!Number.isFinite(page)) page = state.resultsPage;
+      page = Math.min(Math.max(page, 1), pages);
+      if (page === state.resultsPage) {
+        input.value = String(page);
+        return;
+      }
+      state.resultsPage = page;
+      refreshView();
+    };
+    $("result-page-input").addEventListener("change", jumpToPage);
+    $("result-page-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        jumpToPage();
+      }
     });
   }
   const blockReadonlyEdit = (event) => {
@@ -3148,6 +3672,7 @@ function bindEvents() {
         state.sortKey = key;
         state.sortDir = key === "date" ? "desc" : "asc";
       }
+      state.resultsPage = 1;
       refreshView();
     });
   });
@@ -3164,6 +3689,8 @@ function bindEvents() {
     });
   });
   $("route-back").addEventListener("click", closeRoute);
+  if ($("route-export-gpx")) $("route-export-gpx").addEventListener("click", exportRouteGpx);
+  bindChartZoom();
   $("clear-benchmark").addEventListener("click", clearBenchmark);
   document.querySelectorAll('input[name="bench-metric"]').forEach((input) => {
     input.addEventListener("change", () => {

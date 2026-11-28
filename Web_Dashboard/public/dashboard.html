@@ -6,7 +6,7 @@
   <title>Training dashboard</title>
   <script>window.WD_BASE = "__WD_BASE__";</script>
   <link rel="stylesheet" href="__WD_BASE__/assets/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="__WD_BASE__/assets/style.css">
+  <link rel="stylesheet" href="__WD_BASE__/assets/style.css?v=20261128a">
 </head>
 <body>
   <header>
@@ -42,7 +42,7 @@
       </div>
       <div id="filters-body">
       <label class="filter-search">Search
-        <input id="filter-search" type="search" placeholder="Name, description, type, date…" aria-label="Search activities">
+        <input id="filter-search" type="search" placeholder="Name or description…" aria-label="Search activity name or description">
       </label>
       <div class="filter-row cols-3">
         <label>Date from <input id="date-from" type="date"></label>
@@ -222,9 +222,16 @@
         <p class="legend">Thicker lines are stretches you repeat.</p>
       </div>
       <section id="results" class="panel" hidden>
-        <div class="panel-head">
-          <h2 id="result-title">Routes through these locations</h2>
-          <p id="result-count"></p>
+        <div class="panel-head results-head">
+          <h2 id="result-title">Activities</h2>
+          <div class="results-toolbar">
+            <div id="result-pages" class="result-pages" hidden>
+              <button id="result-prev" type="button" class="text-button">Previous</button>
+              <label class="result-jump" for="result-page-input">Page <input id="result-page-input" type="number" min="1" step="1" inputmode="numeric" aria-label="Page number"></label>
+              <button id="result-next" type="button" class="text-button">Next</button>
+            </div>
+            <p id="result-count"></p>
+          </div>
         </div>
         <div class="table-wrap">
           <table id="result-table">
@@ -249,6 +256,7 @@
             <div class="route-identity">
               <div class="route-title-row">
                 <input id="route-name" class="route-name-input" type="text" maxlength="120" aria-label="Activity name" placeholder="Activity name">
+                <button id="route-export-gpx" type="button" class="route-back-btn">Export GPX</button>
                 <button id="route-back" type="button" class="route-back-btn">Back</button>
               </div>
               <input id="route-description" class="route-desc-input" type="text" maxlength="1000" aria-label="Activity description" placeholder="Description">
@@ -270,7 +278,13 @@
                 <span id="window-label">200 m</span>
               </label>
             </div>
-            <div class="chart-box"><canvas id="chart"></canvas></div>
+            <div class="chart-box">
+              <div class="chart-zoom" role="group" aria-label="Chart zoom">
+                <button id="chart-zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+                <button id="chart-zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+              </div>
+              <canvas id="chart"></canvas>
+            </div>
             <div id="benchmark-summary" class="benchmark" hidden></div>
           </div>
           <aside class="similar">
@@ -464,7 +478,7 @@
 
   <script src="__WD_BASE__/assets/vendor/leaflet/leaflet.js"></script>
   <script src="__WD_BASE__/assets/vendor/chart.umd.min.js"></script>
-  <script src="__WD_BASE__/assets/app.js"></script>
+  <script src="__WD_BASE__/assets/app.js?v=20261128c"></script>
 </body>
 </html>
 
