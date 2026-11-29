@@ -36,7 +36,7 @@ pip install -r requirements.txt
 copy config.ini.example config.ini
 ```
 
-That installs the small library the converter needs and creates your local `config.ini` (edit paths there if your workouts folder is elsewhere).
+That installs the small library the converter needs and creates your local `config.ini`. Edit `workouts_dir` if your files are not in `workouts/`, and `local_tz` if you are not in `Asia/Hong_Kong`. Do not put passwords or API keys in `config.ini`.
 
 Details: [README → Converter setup](README.md#setup).
 
@@ -47,11 +47,11 @@ Details: [README → Converter setup](README.md#setup).
 Still in the `Converter` folder, convert the whole workouts folder:
 
 ```bat
-python convert.py --input "..\workouts" --settings-from
+python convert.py --input "..\workouts"
 ```
 
-- `--input "..\workouts"` points at your workout files.
-- `--settings-from` creates starter dashboard settings the first time (safe for a new install).
+- `--input "..\workouts"` points at your workout files. Omit `--input` (or double-click `Converter/Run.bat`) to use `workouts_dir` from `config.ini`.
+- The first convert creates starter dashboard settings if `settings.json` is missing. Pass `--settings-from` only when you mean to reset live settings (map, site access, branding) to those starter values.
 
 Wait until the tool prints a line like **`Done. … catalog=N`**. Do not stop it early.
 
@@ -94,7 +94,7 @@ Upload the **contents** so that inside `dashboard/` you have:
 
 | From your computer | Goes on the host as |
 |--------------------|---------------------|
-| Everything inside `Web_Dashboard/public/` | Files and folders at the top of `dashboard/` (`index.php`, `api/`, `assets/`, `.htaccess`, and so on) |
+| Everything inside `Web_Dashboard/public/` | Files and folders at the top of `dashboard/` (`index.php`, `dashboard.html`, `help.php`, `api/`, `assets/` including help screenshots, `.htaccess`, and so on) |
 | The whole `Web_Dashboard/lib/` folder | `dashboard/lib/` |
 | The whole `Web_Dashboard/storage/` folder | `dashboard/storage/` |
 
@@ -116,9 +116,9 @@ Details: [README → Apache deploy](README.md#apache-deploy), [README → Flat s
 ### 4d. First visit — save your admin key
 
 1. Open the site in a browser.
-2. On first run the site creates an **admin key**. It may show on the page and also write `storage/BOOTSTRAP_KEY.txt` on the server.
-3. **Copy and store that key somewhere safe.**
-4. Delete `BOOTSTRAP_KEY.txt` from the server after you have saved the key.
+2. On first run, if no key exists yet, the site writes an **admin key** to `storage/BOOTSTRAP_KEY.txt`. The page does not show the key.
+3. Open that file with sFTP or the host file manager (not in the browser). **Copy and store the key somewhere safe.**
+4. Sign in with that key. The file is removed after a successful sign-in.
 
 Sign in with that key. You can create more keys later under **Admin**.
 
@@ -129,8 +129,8 @@ Details: [README → Access roles](README.md#access-roles).
 ## Step 5 — Check that it works
 
 1. Sign in with your admin key.
-2. You should see activities on the map and in the list.
-3. Open **Admin** to set map centre, site title, site access (public or key required), and activity colour.
+2. You should see activities on the **Activity** map. Search or drop a location pin to open the list. **Segment**, **Analysis**, and **Help** are in the header; **Admin** is only visible when you are signed in as admin.
+3. Open **Admin** to set map centre, site title, site access (public or key required), activity colour, heart-rate zones, and activity type names. Use **Re-calculate** after setting zones so Analysis heart-rate charts can fill in.
 4. Optional: from your computer, run the smoke test described in [README → Smoke check](README.md#smoke-check).
 
 If the page is blank or links break, double-check **RewriteBase** and that `lib/` and `storage/` are next to `index.php` (not still nested only under a `Web_Dashboard` name on the host unless you intended that layout).
@@ -149,7 +149,7 @@ After you convert again on your computer:
    - `storage/meta.json`
    - new or changed folders under `storage/act/`
 
-3. **Do not overwrite** on the server unless you mean to replace them: `keys.json`, `segments.json`, `settings.json`, `activity_labels.json`, `secret.bin`, `login_attempts.json`.
+3. **Do not overwrite** on the server unless you mean to replace them: `keys.json`, `segments.json`, `settings.json`, `activity_labels.json`, `hr_metrics.json`, `secret.bin`, `login_attempts.json`.
 
 Details: [README → Updating activities on the host](README.md#updating-activities-on-the-host).
 
@@ -161,6 +161,7 @@ Details: [README → Updating activities on the host](README.md#updating-activit
 |---------|------------|
 | “No module named …” when converting | Run `pip install -r requirements.txt` again in `Converter/` |
 | Convert finishes but the website shows no new activities | You probably uploaded only `act/`. Also upload `catalog.json.gz`, `grid/invert.json.gz`, and `meta.json` |
+| Analysis heart-rate charts are empty | In Admin, set maximum heart rate and zones, **Apply**, then **Re-calculate**. Do not overwrite `hr_metrics.json` when uploading new workouts |
 | Site shows a blank page or odd URLs | Fix `RewriteBase` in `.htaccess` to match your folder name |
 | Cannot sign in / lost admin key | Use a backup of `keys.json`, or restore from your config export if you made one in Admin |
 | `/storage/...` opens in the browser | It should be blocked. Confirm `.htaccess` was uploaded and the host allows overrides |
@@ -170,6 +171,8 @@ Details: [README → Updating activities on the host](README.md#updating-activit
 ## Where to read more
 
 - Full reference: **[README.md](README.md)**
+- In-app help (screenshots): `help.php` on the live site, or the **?** in the header
 - Converter commands and config: [Converter](README.md#converter)
 - Hosting layouts and renaming the folder: [Apache deploy](README.md#apache-deploy)
 - Who can view or edit: [Access roles](README.md#access-roles)
+- Pages: [Dashboard pages](README.md#dashboard-pages)
