@@ -8,8 +8,12 @@ const OVERLAYS = {
   temp: { label: "Temperature", axis: "Temperature (°C)", color: "#c9862a" },
 };
 
+const MAX_QUERY_PINS = 16;
+const MAX_SEGMENT_PINS = 60;
 const DEFAULT_ACTIVITY_COLOR = "#fd7121";
-const BENCHMARK_COLOR = "#b64022";
+const BENCHMARK_COLOR = "#2563eb";
+const GAP_AHEAD_COLOR = "#0f7a6a";
+const GAP_BEHIND_COLOR = "#b64022";
 const ACTIVITY_COLOR_PALETTE = [
   "#fd7121", "#3399ff", "#1d4e89", "#b64022", "#c9862a",
   "#9b2335", "#5c4d8a", "#0f7a6a", "#e11d48", "#1c1915",
@@ -52,10 +56,63 @@ function activityColor() {
   return normalizeColor(state.settings && state.settings.activity_color) || DEFAULT_ACTIVITY_COLOR;
 }
 
-function activityColorRgba(alpha) {
-  const rgb = parseColorToRgb(activityColor()) || parseColorToRgb(DEFAULT_ACTIVITY_COLOR);
+function colorRgba(color, alpha) {
+  const rgb = parseColorToRgb(color) || parseColorToRgb(DEFAULT_ACTIVITY_COLOR);
   return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
 }
+
+function activityColorRgba(alpha) {
+  return colorRgba(activityColor(), alpha);
+}
+
+function lightenColor(color) {
+  const rgb = parseColorToRgb(color) || parseColorToRgb(DEFAULT_ACTIVITY_COLOR);
+  const mix = (channel) => Math.round(channel + (255 - channel) * 0.55);
+  const hex = (channel) => channel.toString(16).padStart(2, "0");
+  return `#${hex(mix(rgb.r))}${hex(mix(rgb.g))}${hex(mix(rgb.b))}`;
+}
+
+function formatChartTick(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "";
+  return number.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 6 });
+}
+
+if (typeof Chart !== "undefined" && Chart.defaults && Chart.defaults.scales && Chart.defaults.scales.linear) {
+  Chart.defaults.scales.linear.ticks.callback = formatChartTick;
+}
+
+const periodBarWidthPlugin = {
+  id: "periodBarWidth",
+  beforeUpdate(chart) {
+    const scale = chart.options && chart.options.scales && chart.options.scales.x;
+    if (!scale || !scale.$period || chart.config.type !== "bar") return;
+    const canvas = chart.canvas;
+    const width = canvas && canvas.clientWidth ? canvas.clientWidth : 0;
+    if (!width) return;
+    const view = chart.$viewX;
+    let span = view && Number.isFinite(view.max - view.min) ? view.max - view.min : 0;
+    if (!(span > 0)) {
+      const points = [];
+      (chart.data.datasets || []).forEach((dataset) => {
+        (dataset.data || []).forEach((point) => {
+          if (point && Number.isFinite(point.x)) points.push(point.x);
+        });
+      });
+      if (!points.length) return;
+      span = Math.max.apply(null, points) - Math.min.apply(null, points) + 1;
+    }
+    const slot = Math.max(width - 36, 48) / Math.max(span, 1);
+    const groups = scale.stacked ? 1 : Math.max(1, (chart.data.datasets || []).length);
+    const thickness = Math.max(2, Math.min(36, (slot * 0.78) / groups));
+    (chart.data.datasets || []).forEach((dataset) => {
+      dataset.barThickness = thickness;
+      dataset.borderWidth = 0;
+    });
+  },
+};
+
+if (typeof Chart !== "undefined" && Chart.register) Chart.register(periodBarWidthPlugin);
 
 function activityColorDeep() {
   const rgb = parseColorToRgb(activityColor()) || parseColorToRgb(DEFAULT_ACTIVITY_COLOR);
@@ -143,6 +200,16 @@ const state = {
   pendingSegdist: null,
   filterTimer: null,
   view: "activity",
+  hrJob: false,
+  hrError: "",
+  hrMetrics: null,
+  hrDraft: null,
+  hrSaved: null,
+  analysisCharts: {},
+  maBandPct: 5,
+  tempDistanceCuts: [15, 30, 45],
+  tempAscentCuts: [1000, 2500, 4000],
+  scatterChoice: { x: "temp", y: "hr", size: "pace" },
   segmentPins: [],
   segmentEfforts: null,
   segmentLoading: false,
@@ -165,6 +232,45 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function bindSliderPointerDrag(event, onMove, onStop) {
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const pointerId = event.pointerId;
+  const handle = event.currentTarget;
+  const captureEl = (handle.closest && handle.closest(".zone-slider")) || handle;
+  handle.classList.add("is-dragging");
+  try {
+    if (captureEl.setPointerCapture) captureEl.setPointerCapture(pointerId);
+  } catch (error) {
+    /* Capture is optional; document listeners keep the drag alive on touch devices. */
+  }
+  const move = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    ev.preventDefault();
+    onMove(ev);
+  };
+  const stop = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    document.removeEventListener("pointermove", move, true);
+    document.removeEventListener("pointerup", stop, true);
+    document.removeEventListener("pointercancel", stop, true);
+    handle.classList.remove("is-dragging");
+    try {
+      if (captureEl.releasePointerCapture && captureEl.hasPointerCapture && captureEl.hasPointerCapture(pointerId)) {
+        captureEl.releasePointerCapture(pointerId);
+      }
+    } catch (error) {
+      /* Pointer may already be released after cancel. */
+    }
+    if (onStop) onStop(ev);
+  };
+  document.addEventListener("pointermove", move, { capture: true, passive: false });
+  document.addEventListener("pointerup", stop, { capture: true });
+  document.addEventListener("pointercancel", stop, { capture: true });
+  onMove(event);
+}
+
 const WD_BASE = (typeof window !== "undefined" && window.WD_BASE != null)
   ? String(window.WD_BASE).replace(/\/$/, "")
   : "";
@@ -173,6 +279,183 @@ function apiUrl(path) {
   if (!path) return WD_BASE || "/";
   if (path.charAt(0) !== "/") path = `/${path}`;
   return `${WD_BASE}${path}`;
+}
+
+const VIEW_SLUGS = {
+  activity: "",
+  segment: "segment",
+  analysis: "analysis",
+  admin: "admin",
+};
+
+function viewPath(name) {
+  const slug = Object.prototype.hasOwnProperty.call(VIEW_SLUGS, name) ? VIEW_SLUGS[name] : "";
+  return slug ? `/${slug}` : "/";
+}
+
+function viewFromPath(pathname) {
+  let path = pathname || "/";
+  if (WD_BASE && (path === WD_BASE || path.indexOf(`${WD_BASE}/`) === 0)) {
+    path = path.slice(WD_BASE.length);
+  }
+  const slug = path.replace(/^\/+|\/+$/g, "").split("/")[0].toLowerCase();
+  if (slug === "segment" || slug === "analysis" || slug === "admin") return slug;
+  return "activity";
+}
+
+function homeUrl() {
+  return apiUrl("/");
+}
+
+function sameViewPath(name) {
+  const norm = (value) => {
+    const trimmed = String(value || "/").replace(/\/+$/, "");
+    return trimmed === "" ? "/" : trimmed;
+  };
+  return norm(window.location.pathname) === norm(apiUrl(viewPath(name)));
+}
+
+function activityPageUrl(id) {
+  const base = homeUrl();
+  return `${base}${base.indexOf("?") >= 0 ? "&" : "?"}activity=${encodeURIComponent(id)}`;
+}
+
+function syncViewUrl(name, mode) {
+  let url = apiUrl(viewPath(name));
+  if (name === "activity") {
+    const linked = new URLSearchParams(window.location.search).get("activity");
+    if (linked) url += `?activity=${encodeURIComponent(linked)}`;
+  }
+  const path = window.location.pathname;
+  const same = sameViewPath(name);
+  const current = path + window.location.search;
+  if (same && current === url && history.state && history.state.view === name) return;
+  const data = { view: name };
+  if (mode === "replace" || same) history.replaceState(data, "", url);
+  else history.pushState(data, "", url);
+}
+
+function openActivityTab(id) {
+  if (!id) return;
+  window.open(activityPageUrl(id), "_blank", "noopener");
+}
+
+function closeActivityPicker() {
+  const menu = document.getElementById("activity-dot-menu");
+  if (menu) menu.remove();
+  document.removeEventListener("pointerdown", activityPickerOutside, true);
+  document.removeEventListener("keydown", activityPickerKey);
+}
+
+function activityPickerOutside(event) {
+  const menu = document.getElementById("activity-dot-menu");
+  if (!menu || menu.contains(event.target)) return;
+  closeActivityPicker();
+}
+
+function activityPickerKey(event) {
+  if (event.key === "Escape") closeActivityPicker();
+}
+
+function activityChoiceLabel(point) {
+  const date = point.activityDate || "—";
+  const name = point.activityName || "Activity";
+  return `${date} · ${name}`;
+}
+
+function showActivityPicker(hits, clientX, clientY) {
+  closeActivityPicker();
+  const menu = document.createElement("div");
+  menu.id = "activity-dot-menu";
+  menu.className = "activity-dot-menu";
+  menu.setAttribute("role", "menu");
+  const title = document.createElement("p");
+  title.className = "activity-dot-menu-title";
+  title.textContent = "Choose an activity";
+  menu.append(title);
+  hits.forEach((hit) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "activity-dot-choice";
+    button.setAttribute("role", "menuitem");
+    button.textContent = activityChoiceLabel(hit);
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      closeActivityPicker();
+      openActivityTab(hit.activityId);
+    });
+    menu.append(button);
+  });
+  document.body.append(menu);
+  const margin = 8;
+  const rect = menu.getBoundingClientRect();
+  let left = clientX + 8;
+  let top = clientY + 8;
+  if (left + rect.width > window.innerWidth - margin) left = clientX - rect.width - 8;
+  if (top + rect.height > window.innerHeight - margin) top = clientY - rect.height - 8;
+  menu.style.left = `${Math.max(margin, left)}px`;
+  menu.style.top = `${Math.max(margin, top)}px`;
+  setTimeout(() => {
+    document.addEventListener("pointerdown", activityPickerOutside, true);
+    document.addEventListener("keydown", activityPickerKey);
+  }, 0);
+}
+
+function activityHitsAt(chart, event) {
+  if (!chart) return [];
+  const native = event && event.native ? event.native : event;
+  if (!native || native.clientX == null) return [];
+  const rect = chart.canvas.getBoundingClientRect();
+  const px = native.clientX - rect.left;
+  const py = native.clientY - rect.top;
+  const hits = [];
+  const seen = new Set();
+  chart.data.datasets.forEach((dataset, datasetIndex) => {
+    const meta = chart.getDatasetMeta(datasetIndex);
+    if (!meta || meta.hidden) return;
+    (dataset.data || []).forEach((raw, index) => {
+      if (!raw || !raw.activityId || seen.has(raw.activityId)) return;
+      const element = meta.data && meta.data[index];
+      if (!element || element.skip || typeof element.inRange !== "function") return;
+      if (!element.inRange(px, py, undefined, true)) return;
+      seen.add(raw.activityId);
+      hits.push(raw);
+    });
+  });
+  return hits;
+}
+
+function openChartActivity(event, _elements, chart) {
+  if (chart && chart.$suppressClick) {
+    chart.$suppressClick = false;
+    return;
+  }
+  const hits = activityHitsAt(chart, event);
+  if (!hits.length) {
+    closeActivityPicker();
+    return;
+  }
+  if (hits.length === 1) {
+    closeActivityPicker();
+    openActivityTab(hits[0].activityId);
+    return;
+  }
+  const native = event && event.native ? event.native : event;
+  showActivityPicker(hits, native.clientX, native.clientY);
+}
+
+function pointActivityCursor(event, _elements, chart) {
+  if (!chart || !chart.canvas) return;
+  const hits = activityHitsAt(chart, event);
+  chart.canvas.style.cursor = hits.length ? "pointer" : "";
+}
+
+function openLinkedActivity() {
+  if (state.view !== "activity" || !state.map) return;
+  const id = new URLSearchParams(window.location.search).get("activity");
+  if (!id) return;
+  openRoute(id);
 }
 
 const _fetch = window.fetch.bind(window);
@@ -203,13 +486,19 @@ function constrainDateInputs() {
   if (to.value && to.value > max) to.value = max;
 }
 
+function formatHoursMinutes(totalMinutes) {
+  if (!Number.isFinite(totalMinutes)) return "—";
+  const total = Math.round(totalMinutes);
+  const sign = total < 0 ? "-" : "";
+  const abs = Math.abs(total);
+  const hours = Math.floor(abs / 60);
+  const minutes = abs % 60;
+  return `${sign}${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
 function formatDuration(seconds) {
-  if (seconds == null || Number.isNaN(seconds)) return "—";
-  const total = Math.max(0, Math.round(seconds));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  if (seconds == null || Number.isNaN(Number(seconds))) return "—";
+  return formatHoursMinutes(Number(seconds) / 60);
 }
 
 function formatPace(minPerKm) {
@@ -310,7 +599,7 @@ function parseDurationToMinutes(text) {
   const parts = raw.split(":").map((bit) => Number(bit));
   if (parts.some((bit) => !Number.isFinite(bit))) return null;
   if (parts.length === 3) return parts[0] * 60 + parts[1] + parts[2] / 60;
-  if (parts.length === 2) return parts[0] + parts[1] / 60;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
   return null;
 }
 
@@ -754,6 +1043,10 @@ function setupMap() {
 }
 
 function addPin(latlng) {
+  if (state.pins.length >= MAX_QUERY_PINS) {
+    $("status-line").textContent = `Location search stops at ${MAX_QUERY_PINS} pins.`;
+    return;
+  }
   const pin = {
     id: `${Date.now()}-${state.pins.length}`,
     lat: latlng.lat,
@@ -859,7 +1152,11 @@ async function runQuery(token) {
     }),
   });
   if (token !== state.queryToken || !state.pins.length) return;
-  if (!response.ok) return;
+  if (!response.ok) {
+    const failed = await response.json().catch(() => ({}));
+    $("status-line").textContent = failed.detail || "Pin search failed.";
+    return;
+  }
   const payload = await response.json();
   if (token !== state.queryToken || !state.pins.length) return;
   state.pinIds = new Set(payload.ids || []);
@@ -893,6 +1190,10 @@ function ensureSegmentMap() {
 }
 
 function addSegmentPin(latlng) {
+  if (state.segmentPins.length >= MAX_SEGMENT_PINS) {
+    showSegmentNote(`A segment can have at most ${MAX_SEGMENT_PINS} gates.`);
+    return;
+  }
   state.loadedSegmentId = null;
   state.segmentPins.push({
     id: `${Date.now()}-${state.segmentPins.length}`,
@@ -968,6 +1269,10 @@ function mirrorSegmentPins() {
   if (state.segmentPins.length < 2) return;
   // A B C → A B C B A (append reverse of all but the finish pin).
   const outbound = state.segmentPins.slice(0, -1).reverse();
+  if (state.segmentPins.length + outbound.length > MAX_SEGMENT_PINS) {
+    showSegmentNote(`Mirroring would pass ${MAX_SEGMENT_PINS} gates. Remove some pins first.`);
+    return;
+  }
   state.loadedSegmentId = null;
   for (const pin of outbound) {
     state.segmentPins.push({
@@ -1109,7 +1414,9 @@ async function runSegmentQuery() {
   if (token !== state.segmentToken) return;
   state.segmentLoading = false;
   if (!response.ok) {
+    const failed = await response.json().catch(() => ({}));
     state.segmentEfforts = [];
+    showSegmentNote(failed.detail || "Segment search failed.");
     refreshSegment();
     return;
   }
@@ -1576,7 +1883,10 @@ async function deleteSavedSegment(segment) {
 
 function openSegmentActivity(id) {
   state.routeReturnView = "segment";
-  showView("activity");
+  if (showView("activity") === false) {
+    state.routeReturnView = null;
+    return;
+  }
   if (state.map) state.map.invalidateSize();
   openRoute(id);
 }
@@ -1667,11 +1977,17 @@ function refreshView() {
     renderSimilar();
   }
   if (state.segmentMap) refreshSegment();
+  if (state.view === "analysis") renderAnalysis();
 }
 
 function updateStatus(visible) {
   if (state.view === "admin") {
     $("status-line").textContent = "";
+    return;
+  }
+  if (state.view === "analysis") {
+    const rows = attributeActivities();
+    $("status-line").textContent = `${rows.length.toLocaleString()} of ${state.activities.length.toLocaleString()} activities`;
     return;
   }
   if (state.view === "segment") {
@@ -1833,6 +2149,14 @@ function closeRoute() {
   clearRouteLayers();
   if (state.map && !state.map.hasLayer(state.density)) state.density.addTo(state.map);
   refreshView();
+  if (!returnView && state.view === "activity") {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("activity")) {
+      params.delete("activity");
+      const rest = params.toString();
+      history.replaceState({ view: "activity" }, "", homeUrl() + (rest ? `?${rest}` : ""));
+    }
+  }
   if (returnView === "segment") {
     showView("segment");
     return;
@@ -2166,12 +2490,27 @@ function gapPoints(primary, primaryTime, other, otherTime, read) {
     if (elapsed == null) continue;
     const mine = read(primary, index);
     if (mine == null) continue;
+    const dist = primary.dist ? primary.dist[index] : null;
+    if (dist == null || !Number.isFinite(dist)) continue;
     const otherIndex = indexAtTime(otherTime, elapsed);
     const theirs = read(other, otherIndex);
     if (theirs == null) continue;
-    points.push({ x: elapsed, y: mine - theirs });
+    points.push({ x: elapsed, y: mine - theirs, dist });
   }
   return points;
+}
+
+function smoothGapPoints(points, windowM) {
+  const span = Number(windowM);
+  if (!points.length || !Number.isFinite(span) || span <= 0) {
+    return points.map((point) => ({ x: point.x, y: point.y }));
+  }
+  const smoothed = rolling(
+    points.map((point) => point.dist),
+    points.map((point) => point.y),
+    span,
+  );
+  return points.map((point, index) => ({ x: point.x, y: smoothed[index] }));
 }
 
 /** Insert y=0 samples so ahead/behind colours meet cleanly at zero. */
@@ -2197,8 +2536,8 @@ function splitGapAtZero(points) {
 function gapSegmentColor(ctx) {
   const y0 = ctx.p0?.parsed?.y;
   const y1 = ctx.p1?.parsed?.y;
-  if (y0 == null || y1 == null) return activityColor();
-  return (y0 + y1) / 2 >= 0 ? activityColor() : BENCHMARK_COLOR;
+  if (y0 == null || y1 == null) return GAP_AHEAD_COLOR;
+  return (y0 + y1) / 2 >= 0 ? GAP_AHEAD_COLOR : GAP_BEHIND_COLOR;
 }
 
 function includeZero(scale) {
@@ -2290,9 +2629,13 @@ function drawSeparationChart(primary, primaryRaw, other, otherRaw) {
   const otherEnd = seriesEndTime(otherRaw);
   const fasterEnd = Math.min(primaryEnd, otherEnd);
   const fasterIsTarget = primaryEnd <= otherEnd;
+  const windowM = Number($("window-range").value) || 200;
   const gapData = splitGapAtZero(
-    gapPoints(primary, primaryRaw.time_s, other, otherRaw.time_s, readDist)
-      .filter((point) => point.x != null && point.x <= fasterEnd + 1e-6),
+    smoothGapPoints(
+      gapPoints(primary, primaryRaw.time_s, other, otherRaw.time_s, readDist)
+        .filter((point) => point.x != null && point.x <= fasterEnd + 1e-6),
+      windowM,
+    ),
   );
   let markerY = 0;
   if (gapData.length) {
@@ -2312,12 +2655,12 @@ function drawSeparationChart(primary, primaryRaw, other, otherRaw) {
     {
       label: "Separation",
       data: gapData,
-      borderColor: activityColor(),
+      borderColor: GAP_AHEAD_COLOR,
       backgroundColor: "transparent",
       fill: {
         target: { value: 0 },
-        above: activityColorRgba(0.22),
-        below: "rgba(182, 64, 34, 0.22)",
+        above: colorRgba(GAP_AHEAD_COLOR, 0.28),
+        below: colorRgba(GAP_BEHIND_COLOR, 0.28),
       },
       segment: {
         borderColor: gapSegmentColor,
@@ -2506,6 +2849,43 @@ function chartAxisRatio(pixel, area) {
   return Math.min(1, Math.max(0, (pixel - area.left) / width));
 }
 
+function niceAxisStep(span) {
+  const abs = Math.abs(span);
+  if (!Number.isFinite(abs) || abs <= 0) return 1;
+  const raw = abs / 5;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const err = raw / pow;
+  let nice = 1;
+  if (err >= 7.5) nice = 10;
+  else if (err >= 3.5) nice = 5;
+  else if (err >= 1.5) nice = 2;
+  return nice * pow;
+}
+
+function snapAxisLimits(min, max) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  let lo = Math.min(min, max);
+  let hi = Math.max(min, max);
+  if (lo === hi) {
+    const pad = Math.abs(lo) * 0.08 || 1;
+    lo -= pad;
+    hi += pad;
+  } else {
+    const pad = (hi - lo) * 0.08;
+    lo -= pad;
+    hi += pad;
+  }
+  const step = niceAxisStep(hi - lo);
+  lo = Math.floor(lo / step + 1e-9) * step;
+  hi = Math.ceil(hi / step - 1e-9) * step;
+  const places = step >= 1 ? 0 : Math.min(8, Math.ceil(-Math.log10(step)));
+  const factor = Math.pow(10, places);
+  lo = Math.round(lo * factor) / factor;
+  hi = Math.round(hi * factor) / factor;
+  if (hi <= lo) hi = Math.round((lo + step) * factor) / factor;
+  return { min: lo, max: hi };
+}
+
 function visibleYRange(chart, axisId, xMin, xMax) {
   let min = Infinity;
   let max = -Infinity;
@@ -2520,12 +2900,7 @@ function visibleYRange(chart, axisId, xMin, xMax) {
     }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
-  if (min === max) {
-    const pad = Math.abs(min) * 0.08 || 1;
-    return { min: min - pad, max: max + pad };
-  }
-  const pad = (max - min) * 0.08;
-  return { min: min - pad, max: max + pad };
+  return snapAxisLimits(min, max);
 }
 
 function setChartXRange(min, max) {
@@ -2582,21 +2957,23 @@ function setChartXRange(min, max) {
   syncChartZoomButtons();
 }
 
-function zoomChart(factor) {
+function zoomChart(factor, pixelX) {
   const chart = state.chart;
   const full = chart && chart.$fullX;
   if (!chart || !full || !Number.isFinite(factor) || factor <= 0) return;
   const scale = chart.scales.x;
   const span = scale.max - scale.min;
-  const center = (scale.min + scale.max) / 2;
+  const ratio = pixelX == null || !chart.chartArea ? 0.5 : chartAxisRatio(pixelX, chart.chartArea);
+  const anchor = scale.min + span * ratio;
   const fullSpan = Math.max(full.max - full.min, 1e-9);
   let next = span / factor;
   if (next >= fullSpan) {
     setChartXRange(full.min, full.max);
     return;
   }
-  let min = center - next / 2;
-  let max = center + next / 2;
+  next = Math.max(fullSpan / 100, next);
+  let min = anchor - next * ratio;
+  let max = min + next;
   if (min < full.min) {
     max += full.min - min;
     min = full.min;
@@ -2657,32 +3034,33 @@ function showChartLocationAt(pixelX) {
 }
 
 function syncChartZoomButtons() {
-  const zoomIn = $("chart-zoom-in");
-  const zoomOut = $("chart-zoom-out");
-  if (!zoomIn || !zoomOut) return;
+  const canvas = $("chart");
   const chart = state.chart;
   const full = chart && chart.$fullX;
-  if (!chart || !full || !chart.scales.x) {
-    zoomIn.disabled = true;
-    zoomOut.disabled = true;
+  if (!canvas || !chart || !full || !chart.scales.x) {
+    if (canvas) canvas.classList.remove("chart-can-pan");
     return;
   }
   const span = chart.scales.x.max - chart.scales.x.min;
   const fullSpan = Math.max(full.max - full.min, 1e-9);
-  zoomIn.disabled = span <= fullSpan / 100 * 1.05;
-  zoomOut.disabled = span >= fullSpan * 0.995;
-  const canvas = $("chart");
-  if (canvas) canvas.classList.toggle("chart-can-pan", !zoomOut.disabled);
+  canvas.classList.toggle("chart-can-pan", span < fullSpan * 0.995);
+}
+
+function wheelZoomFactor(event) {
+  if (!event || !Number.isFinite(event.deltaY) || event.deltaY === 0) return 1;
+  return event.deltaY < 0 ? 1.25 : 1 / 1.25;
+}
+
+function pointerInChartArea(chart, pixelX, pixelY) {
+  const area = chart && chart.chartArea;
+  if (!area) return false;
+  return pixelX >= area.left && pixelX <= area.right && pixelY >= area.top && pixelY <= area.bottom;
 }
 
 function bindChartZoom() {
   const canvas = $("chart");
-  const zoomIn = $("chart-zoom-in");
-  const zoomOut = $("chart-zoom-out");
   if (!canvas || canvas.dataset.zoomBound) return;
   canvas.dataset.zoomBound = "1";
-  if (zoomIn) zoomIn.addEventListener("click", () => zoomChart(1.6));
-  if (zoomOut) zoomOut.addEventListener("click", () => zoomChart(1 / 1.6));
   const active = new Map();
   let pinch = null;
   let drag = null;
@@ -2690,6 +3068,14 @@ function bindChartZoom() {
     const rect = canvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
+  canvas.addEventListener("wheel", (event) => {
+    const chart = state.chart;
+    if (!chart) return;
+    const pos = locate(event);
+    if (!pointerInChartArea(chart, pos.x, pos.y)) return;
+    event.preventDefault();
+    zoomChart(wheelZoomFactor(event), pos.x);
+  }, { passive: false });
   const snapshot = () => {
     const chart = state.chart;
     if (!chart || active.size < 2) return null;
@@ -2716,7 +3102,7 @@ function bindChartZoom() {
       return;
     }
     if (chartIsZoomed()) {
-      drag = { pointerId: event.pointerId, lastX: pos.x, originX: pos.x, panning: false };
+      drag = { pointerId: event.pointerId, lastX: pos.x, originX: pos.x, originY: pos.y, panning: false };
     }
   }, { passive: false });
   canvas.addEventListener("pointermove", (event) => {
@@ -2733,6 +3119,15 @@ function bindChartZoom() {
       return;
     }
     if (!drag || drag.pointerId !== event.pointerId || active.size !== 1 || !chartIsZoomed()) return;
+    if (!drag.panning && event.pointerType !== "mouse") {
+      const dx = pos.x - drag.originX;
+      const dy = pos.y - drag.originY;
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        drag = null;
+        return;
+      }
+    }
     if (!drag.panning) {
       if (Math.abs(pos.x - drag.originX) < 4) return;
       drag.panning = true;
@@ -2851,8 +3246,13 @@ function renderSimilar() {
     row.type = "button";
     row.className = "similar-row";
     const activity = match.activity;
-    const typeLabel = formatType(activity.type);
-    row.innerHTML = `<strong>${index + 1}. ${activity.date} · ${typeLabel}</strong><br>${formatKm(activity.distance_m)} · ${formatDuration(activity.duration_s)} · ${Math.round(match.similarity * 100)}%`;
+    const title = document.createElement("strong");
+    title.textContent = `${index + 1}. ${activity.date || "—"} · ${formatType(activity.type)}`;
+    row.append(
+      title,
+      document.createElement("br"),
+      document.createTextNode(`${formatKm(activity.distance_m)} · ${formatDuration(activity.duration_s)} · ${Math.round(match.similarity * 100)}%`),
+    );
     if (state.compareId === match.id) row.setAttribute("aria-current", "true");
     row.addEventListener("click", () => startBenchmark(match));
     list.append(row);
@@ -3121,7 +3521,7 @@ async function loadPolylines() {
 async function loadCatalog() {
   const response = await fetch("/api/catalog", { credentials: "same-origin" });
   if (response.status === 401) {
-    window.location.href = "./";
+    window.location.href = homeUrl();
     return;
   }
   if (!response.ok) throw new Error("Catalog request failed");
@@ -3143,6 +3543,8 @@ async function loadCatalog() {
   syncRangeBounds();
   renderTypeFilters();
   refreshView();
+  if (state.view === "analysis" || state.view === "admin") refreshHrAndAnalysis();
+  if (state.view === "activity") openLinkedActivity();
   setTimeout(() => state.map && state.map.invalidateSize(), 80);
   if (!state.polylinesLoaded) loadPolylines();
 }
@@ -3150,28 +3552,44 @@ async function loadCatalog() {
 function syncNavHelpLink() {
   const link = $("nav-help");
   if (!link) return;
-  let section = state.view === "segment" || state.view === "admin" ? state.view : "activity";
+  const labels = {
+    activity: "Activity help",
+    segment: "Segment help",
+    analysis: "Analysis help",
+    admin: "Admin help",
+  };
+  let section = Object.prototype.hasOwnProperty.call(labels, state.view) ? state.view : "activity";
   if (section === "admin" && !(state.user && state.user.role === "admin")) section = "activity";
   link.href = apiUrl(`/help.php?section=${section}`);
-  const label = section === "segment" ? "Segment help" : section === "admin" ? "Admin help" : "Activity help";
+  const label = labels[section];
   link.setAttribute("aria-label", label);
   link.title = label;
 }
 
-function showView(name) {
+function showView(name, options) {
+  options = options || {};
   if (name === "admin" && !(state.user && state.user.role === "admin")) {
     name = "activity";
   }
+  if (state.hrJob && name !== state.view) {
+    if (!window.confirm("Heart-rate calculation is still running. Leave this page?")) {
+      if (options.fromPop) syncViewUrl(state.view, "push");
+      return false;
+    }
+  }
   state.view = name;
   const admin = name === "admin";
+  const analysis = name === "analysis";
   $("workspace").hidden = admin;
   $("view-admin").hidden = !admin;
   $("view-map").hidden = name !== "activity";
   $("view-segment").hidden = name !== "segment";
+  if ($("view-analysis")) $("view-analysis").hidden = !analysis;
   $("map-locations").hidden = name !== "activity";
   $("segment-locations").hidden = name !== "segment";
   $("nav-activity").classList.toggle("active", name === "activity");
   $("nav-segment").classList.toggle("active", name === "segment");
+  if ($("nav-analysis")) $("nav-analysis").classList.toggle("active", analysis);
   $("nav-admin").classList.toggle("active", admin);
   document.body.classList.remove("nav-open");
   const menuToggle = $("menu-toggle");
@@ -3193,14 +3611,21 @@ function showView(name) {
   }
   updateStatus();
   syncNavHelpLink();
+  if (analysis) {
+    renderAnalysis();
+    refreshHrAndAnalysis();
+  }
   if (admin) loadAdminPanel();
+  if (!options.fromPop) syncViewUrl(name, options.replace ? "replace" : "push");
+  return true;
 }
 
 async function loadAdminPanel() {
-  const [statusRes, settingsRes, keysRes] = await Promise.all([
+  const [statusRes, settingsRes, keysRes, typesRes] = await Promise.all([
     fetch("/api/admin/status", { credentials: "same-origin" }),
     fetch("/api/admin/settings", { credentials: "same-origin" }),
     fetch("/api/admin/keys", { credentials: "same-origin" }),
+    fetch("/api/admin/activity-types", { credentials: "same-origin" }),
   ]);
   if (statusRes.ok) {
     const status = await statusRes.json();
@@ -3248,11 +3673,132 @@ async function loadAdminPanel() {
         tip("timezone", `timezone ${settings.local_tz || "—"}`),
       ].join("");
     }
+    syncHrZoneEditor(settings, false);
   }
   if (keysRes.ok) {
     const payload = await keysRes.json();
     renderKeys(payload.keys || []);
   }
+  if (typesRes.ok) {
+    state.typeMap = await typesRes.json();
+  }
+  if (!state.typeMap || !Array.isArray(state.typeMap.types) || !state.typeMap.types.length) {
+    state.typeMap = {
+      types: rawActivityTypes(),
+      map: typeMapRows(),
+    };
+  } else if (!Array.isArray(state.typeMap.map) || !state.typeMap.map.length) {
+    state.typeMap.map = typeMapRows();
+  }
+  paintTypeMap();
+  refreshHrAndAnalysis();
+}
+
+function rawActivityTypes() {
+  const counts = new Map();
+  (state.activities || []).forEach((activity) => {
+    const name = activity.source_type || activity.type || "activity";
+    counts.set(name, (counts.get(name) || 0) + 1);
+  });
+  return Array.from(counts.keys()).sort().map((name) => ({ name, count: counts.get(name) }));
+}
+
+function typeMapRows() {
+  if (state.typeMap && Array.isArray(state.typeMap.map) && state.typeMap.map.length) return state.typeMap.map;
+  const saved = state.settings && state.settings.type_map;
+  return Array.isArray(saved) ? saved : [];
+}
+
+function paintTypeMap() {
+  const box = $("type-map-table");
+  if (!box) return;
+  const data = state.typeMap || { types: [], map: [] };
+  const types = Array.isArray(data.types) ? data.types.slice() : [];
+  const mapped = {};
+  (Array.isArray(data.map) ? data.map : []).forEach((row) => {
+    if (row && row.raw) mapped[row.raw] = row.name || row.raw;
+  });
+  const seen = new Set(types.map((type) => type.name));
+  Object.keys(mapped).forEach((raw) => {
+    if (!seen.has(raw)) types.push({ name: raw, count: 0 });
+  });
+  types.sort((left, right) => String(left.name).localeCompare(String(right.name)));
+  box.replaceChildren();
+  if (!types.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "No activity types are in the uploaded pack.";
+    box.append(empty);
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "type-map-table";
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  ["Activity type in the data", "Dashboard activity type", "Activities"].forEach((label) => {
+    const cell = document.createElement("th");
+    cell.textContent = label;
+    headRow.append(cell);
+  });
+  head.append(headRow);
+  const body = document.createElement("tbody");
+  types.forEach((type) => {
+    const row = document.createElement("tr");
+    const raw = document.createElement("td");
+    raw.textContent = type.name;
+    const mappedCell = document.createElement("td");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 80;
+    input.value = mapped[type.name] || type.name;
+    input.setAttribute("data-raw-type", type.name);
+    input.setAttribute("aria-label", `Dashboard name for ${type.name}`);
+    mappedCell.append(input);
+    const count = document.createElement("td");
+    count.textContent = String(type.count);
+    row.append(raw, mappedCell, count);
+    body.append(row);
+  });
+  table.append(head, body);
+  box.append(table);
+}
+
+function setTypeMapNote(text) {
+  const note = $("type-map-note");
+  if (!note) return;
+  note.hidden = !text;
+  note.textContent = text || "";
+}
+
+async function saveTypeMap() {
+  const rows = Array.from(document.querySelectorAll("#type-map-table input[data-raw-type]")).map((input) => ({
+    raw: input.getAttribute("data-raw-type"),
+    name: input.value.trim(),
+  }));
+  const response = await fetch("/api/admin/settings", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type_map: rows }),
+  });
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch (error) {
+    payload = {};
+  }
+  if (!response.ok) {
+    setTypeMapNote(payload.detail || "Could not save the mapping.");
+    return;
+  }
+  if (!payload.settings || !Array.isArray(payload.settings.type_map)) {
+    setTypeMapNote("The server did not store the mapping. Upload the updated lib/settings.php and api/index.php.");
+    return;
+  }
+  state.settings = payload.settings;
+  setTypeMapNote("Activity type mapping saved.");
+  await loadCatalog();
+  await loadAdminPanel();
 }
 
 async function exportConfig() {
@@ -3435,23 +3981,2516 @@ async function importConfig(event) {
   });
   const note = $("import-note");
   note.hidden = false;
-  note.textContent = response.ok ? "Import complete." : "Import failed.";
+  if (!response.ok) {
+    const failed = await response.json().catch(() => ({}));
+    note.textContent = failed.detail || "Import failed.";
+  } else {
+    note.textContent = "Import complete.";
+  }
   if (response.ok) loadAdminPanel();
   event.target.value = "";
 }
 
+const HR_ZONE_COLORS = ["#7eb6d6", "#7dcea0", "#e6c85c", "#f4a261", "#e76f51"];
+const TEMP_SPLIT_COLORS = ["#7dcea0", "#e6c85c", "#f4a261", "#e76f51"];
+
+function tempSplitColor(index) {
+  const i = Math.max(0, Math.floor(Number(index) || 0));
+  return TEMP_SPLIT_COLORS[i % TEMP_SPLIT_COLORS.length];
+}
+const HR_ZONE_NAMES = ["Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5"];
+const HR_BATCH = 40;
+function analysisChartOf(canvas) {
+  return canvas && typeof Chart !== "undefined" ? Chart.getChart(canvas) : null;
+}
+
+function analysisZoomGroup(canvas) {
+  const box = canvas && canvas.parentElement;
+  return box ? box.querySelector(".chart-zoom") : null;
+}
+
+function setAnalysisZoomVisible(canvas, visible) {
+  const group = analysisZoomGroup(canvas);
+  if (group) group.hidden = !visible;
+}
+
+function analysisPointXY(raw, index) {
+  if (raw != null && typeof raw === "object") {
+    const x = Number(raw.x);
+    const y = raw.y == null ? null : Number(raw.y);
+    return { x, y: Number.isFinite(y) ? y : null };
+  }
+  const y = Number(raw);
+  return { x: index, y: Number.isFinite(y) ? y : null };
+}
+
+function analysisXInView(chart, x, xMin, xMax) {
+  if (!Number.isFinite(x)) return false;
+  if (chart.config && chart.config.type === "bar") return x + 0.5 > xMin && x - 0.5 < xMax;
+  return x >= xMin && x <= xMax;
+}
+
+function visibleAnalysisYRange(chart, axisId, xMin, xMax) {
+  const scaleOpts = (chart.options.scales && chart.options.scales[axisId]) || {};
+  const stacked = Boolean(scaleOpts.stacked);
+  let min = Infinity;
+  let max = -Infinity;
+  if (stacked) {
+    const pos = new Map();
+    const neg = new Map();
+    chart.data.datasets.forEach((dataset) => {
+      if ((dataset.yAxisID || "y") !== axisId) return;
+      (dataset.data || []).forEach((raw, index) => {
+        const point = analysisPointXY(raw, index);
+        if (point.y == null || !analysisXInView(chart, point.x, xMin, xMax)) return;
+        const bucket = point.y >= 0 ? pos : neg;
+        bucket.set(point.x, (bucket.get(point.x) || 0) + point.y);
+      });
+    });
+    pos.forEach((value) => {
+      if (value > max) max = value;
+    });
+    neg.forEach((value) => {
+      if (value < min) min = value;
+    });
+    if (Number.isFinite(max)) min = Math.min(Number.isFinite(min) ? min : 0, 0);
+    if (Number.isFinite(min)) max = Math.max(Number.isFinite(max) ? max : 0, 0);
+  } else {
+    chart.data.datasets.forEach((dataset) => {
+      if ((dataset.yAxisID || "y") !== axisId) return;
+      (dataset.data || []).forEach((raw, index) => {
+        const point = analysisPointXY(raw, index);
+        if (point.y == null || !analysisXInView(chart, point.x, xMin, xMax)) return;
+        if (point.y < min) min = point.y;
+        if (point.y > max) max = point.y;
+      });
+    });
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  const dataMin = min;
+  if (scaleOpts.beginAtZero) min = Math.min(min, 0);
+  const range = snapAxisLimits(min, max);
+  if (scaleOpts.beginAtZero && dataMin >= 0 && range && range.min < 0) range.min = 0;
+  return range;
+}
+
+function analysisMinSpan(chart, fullSpan) {
+  if (chart.$periodAxis) return Math.max(1, fullSpan / 100);
+  if (chart.scales.x && chart.scales.x.type === "category") return Math.max(1, fullSpan / 100);
+  return Math.max(fullSpan / 100, 1e-9);
+}
+
+function analysisXView(chart) {
+  const view = chart && chart.$viewX;
+  if (view && Number.isFinite(view.min) && Number.isFinite(view.max)) return view;
+  const scale = chart && chart.scales && chart.scales.x;
+  if (scale && Number.isFinite(scale.min) && Number.isFinite(scale.max)) {
+    return { min: scale.min, max: scale.max };
+  }
+  return null;
+}
+
+function periodPoints(values) {
+  return values.map((value, index) => {
+    if (value != null && typeof value === "object") {
+      return { x: index, y: value.y, count: value.count };
+    }
+    return { x: index, y: value };
+  });
+}
+
+function meanCount(values) {
+  if (!values.length) return null;
+  return { y: mean(values), count: values.length };
+}
+
+function tooltipWithCount(item, text) {
+  const count = item.raw && item.raw.count;
+  if (count == null || !Number.isFinite(Number(count))) return text;
+  const n = Number(count);
+  return [text, n === 1 ? "1 activity" : `${n} activities`];
+}
+
+function periodScale(periods, stacked) {
+  const count = periods.length;
+  return {
+    type: "linear",
+    stacked: Boolean(stacked),
+    $period: true,
+    min: count ? -0.5 : 0,
+    max: count ? count - 0.5 : 1,
+    ticks: {
+      maxRotation: 0,
+      autoSkip: true,
+      maxTicksLimit: 6,
+      callback(value) {
+        const index = Math.round(value);
+        if (Math.abs(value - index) > 0.45) return "";
+        const label = periods[index];
+        return label == null ? "" : label;
+      },
+    },
+  };
+}
+
+function periodTickTitle(periods, items) {
+  const x = items[0] && items[0].parsed ? items[0].parsed.x : null;
+  if (x == null || !Number.isFinite(x)) return "";
+  const label = periods[Math.round(x)];
+  return label == null ? "" : label;
+}
+
+function setAnalysisXRange(chart, min, max) {
+  const full = chart && chart.$fullX;
+  if (!chart || !full || !chart.options.scales || !chart.options.scales.x) return;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let lo = Math.min(min, max);
+  let hi = Math.max(min, max);
+  let span = hi - lo;
+  const minSpan = analysisMinSpan(chart, fullSpan);
+  if (span >= fullSpan * 0.995) {
+    lo = full.min;
+    hi = full.max;
+  } else {
+    if (span < minSpan) {
+      const mid = (lo + hi) / 2;
+      span = minSpan;
+      lo = mid - span / 2;
+      hi = mid + span / 2;
+    }
+    if (lo < full.min) {
+      hi += full.min - lo;
+      lo = full.min;
+    }
+    if (hi > full.max) {
+      lo -= hi - full.max;
+      hi = full.max;
+    }
+    lo = Math.max(full.min, lo);
+    hi = Math.min(full.max, hi);
+  }
+  const zoomed = hi - lo < fullSpan * 0.995;
+  chart.$viewX = { min: lo, max: hi };
+  chart.options.scales.x.min = lo;
+  chart.options.scales.x.max = hi;
+  Object.keys(chart.options.scales).forEach((axisId) => {
+    if (axisId === "x") return;
+    const scale = chart.options.scales[axisId];
+    if (chart.$fixedY) {
+      scale.min = chart.$fixedY.min;
+      scale.max = chart.$fixedY.max;
+      return;
+    }
+    if (!zoomed) {
+      delete scale.min;
+      delete scale.max;
+      return;
+    }
+    const range = visibleAnalysisYRange(chart, axisId, lo, hi);
+    if (!range) return;
+    scale.min = range.min;
+    scale.max = range.max;
+  });
+  chart.update("none");
+  syncAnalysisZoom(chart);
+}
+
+function zoomAnalysisChart(chart, factor, pixelX, pixelY) {
+  if (chart && chart.$scatterZoom) {
+    zoomScatterChart(chart, factor, pixelX, pixelY);
+    return;
+  }
+  const full = chart && chart.$fullX;
+  const view = chart && analysisXView(chart);
+  if (!chart || !full || !view || !Number.isFinite(factor) || factor <= 0) return;
+  const span = view.max - view.min;
+  const ratio = pixelX == null || !chart.chartArea ? 0.5 : chartAxisRatio(pixelX, chart.chartArea);
+  const anchor = view.min + span * ratio;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let next = span / factor;
+  if (next >= fullSpan) {
+    setAnalysisXRange(chart, full.min, full.max);
+    return;
+  }
+  next = Math.max(analysisMinSpan(chart, fullSpan), next);
+  let min = anchor - next * ratio;
+  let max = min + next;
+  if (min < full.min) {
+    max += full.min - min;
+    min = full.min;
+  }
+  if (max > full.max) {
+    min -= max - full.max;
+    max = full.max;
+  }
+  setAnalysisXRange(chart, min, max);
+}
+
+function analysisChartIsZoomed(chart) {
+  if (chart && chart.$scatterZoom) return scatterChartIsZoomed(chart);
+  const full = chart && chart.$fullX;
+  const view = chart && analysisXView(chart);
+  if (!chart || !full || !view) return false;
+  const span = view.max - view.min;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  return span < fullSpan * 0.995;
+}
+
+function panAnalysisChartByPixels(chart, deltaPx) {
+  const view = chart && analysisXView(chart);
+  if (!chart || !view || !analysisChartIsZoomed(chart) || !deltaPx) return;
+  const width = Math.max(1, chart.chartArea.right - chart.chartArea.left);
+  const span = view.max - view.min;
+  const shift = -deltaPx / width * span;
+  setAnalysisXRange(chart, view.min + shift, view.max + shift);
+}
+
+function applyAnalysisPinch(chart, start, midX, dist, midY) {
+  if (chart && chart.$scatterZoom) {
+    applyScatterPinch(chart, start, midX, midY, dist);
+    return;
+  }
+  if (!chart || !start) return;
+  const area = chart.chartArea;
+  const ratio = chartAxisRatio(midX, area);
+  const factor = Math.max(0.05, dist / start.dist);
+  const full = chart.$fullX;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let span = start.span / factor;
+  span = Math.min(fullSpan, Math.max(analysisMinSpan(chart, fullSpan), span));
+  let min = start.anchor - span * ratio;
+  let max = min + span;
+  if (min < full.min) {
+    max += full.min - min;
+    min = full.min;
+  }
+  if (max > full.max) {
+    min -= max - full.max;
+    max = full.max;
+  }
+  setAnalysisXRange(chart, Math.max(full.min, min), Math.min(full.max, max));
+}
+
+function syncAnalysisZoom(chart) {
+  if (!chart || !chart.canvas) return;
+  const canvas = chart.canvas;
+  const full = chart.$fullX;
+  const view = analysisXView(chart);
+  if (!full || !view || !chart.scales.x) {
+    canvas.classList.remove("chart-can-pan");
+    return;
+  }
+  if (chart.$scatterZoom && chart.$fullY && chart.$viewY) {
+    const xSpan = view.max - view.min;
+    const ySpan = chart.$viewY.max - chart.$viewY.min;
+    const xFull = Math.max(full.max - full.min, 1e-9);
+    const yFull = Math.max(chart.$fullY.max - chart.$fullY.min, 1e-9);
+    const zoomed = xSpan < xFull * 0.995 || ySpan < yFull * 0.995;
+    canvas.classList.toggle("chart-can-pan", zoomed);
+    return;
+  }
+  const span = view.max - view.min;
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  canvas.classList.toggle("chart-can-pan", span < fullSpan * 0.995);
+}
+
+function bindAnalysisZoom(canvas) {
+  if (!canvas || canvas.dataset.zoomBound) return;
+  canvas.dataset.zoomBound = "1";
+  const active = new Map();
+  let pinch = null;
+  let drag = null;
+  const locate = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+  canvas.addEventListener("wheel", (event) => {
+    const chart = analysisChartOf(canvas);
+    if (!chart) return;
+    const pos = locate(event);
+    if (!pointerInChartArea(chart, pos.x, pos.y)) return;
+    event.preventDefault();
+    zoomAnalysisChart(chart, wheelZoomFactor(event), pos.x, pos.y);
+  }, { passive: false });
+  const snapshot = () => {
+    const chart = analysisChartOf(canvas);
+    if (!chart || active.size < 2) return null;
+    const pts = [...active.values()];
+    const area = chart.chartArea;
+    const mid = (pts[0].x + pts[1].x) / 2;
+    const ratio = chartAxisRatio(mid, area);
+    const view = analysisXView(chart);
+    if (!view) return null;
+    const shot = {
+      dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+      anchor: view.min + (view.max - view.min) * ratio,
+      span: view.max - view.min,
+    };
+    if (chart.$scatterZoom && chart.$viewY) {
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const yRatio = chartYAxisRatio(midY, area, chart);
+      shot.yAnchor = chart.$viewY.min + (chart.$viewY.max - chart.$viewY.min) * yRatio;
+      shot.ySpan = chart.$viewY.max - chart.$viewY.min;
+    }
+    return shot;
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const chart = analysisChartOf(canvas);
+    if (!chart) return;
+    const pos = locate(event);
+    active.set(event.pointerId, pos);
+    if (active.size >= 2) {
+      drag = null;
+      canvas.classList.remove("chart-panning");
+      event.preventDefault();
+      pinch = snapshot();
+      return;
+    }
+    if (analysisChartIsZoomed(chart)) {
+      drag = {
+        pointerId: event.pointerId,
+        lastX: pos.x,
+        lastY: pos.y,
+        originX: pos.x,
+        originY: pos.y,
+        panning: false,
+      };
+    }
+  }, { passive: false });
+  canvas.addEventListener("pointermove", (event) => {
+    if (!active.has(event.pointerId)) return;
+    const pos = locate(event);
+    active.set(event.pointerId, pos);
+    const chart = analysisChartOf(canvas);
+    if (active.size >= 2 && pinch && chart) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const pts = [...active.values()];
+      const mid = (pts[0].x + pts[1].x) / 2;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      applyAnalysisPinch(chart, pinch, mid, dist, (pts[0].y + pts[1].y) / 2);
+      return;
+    }
+    if (!drag || drag.pointerId !== event.pointerId || active.size !== 1 || !chart || !analysisChartIsZoomed(chart)) return;
+    if (!drag.panning && event.pointerType !== "mouse") {
+      const dx = pos.x - drag.originX;
+      const dy = pos.y - drag.originY;
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        drag = null;
+        return;
+      }
+    }
+    if (!drag.panning) {
+      const movedX = Math.abs(pos.x - drag.originX);
+      const movedY = Math.abs(pos.y - drag.originY);
+      if (chart.$scatterZoom) {
+        if (Math.hypot(movedX, movedY) < 4) return;
+      } else if (movedX < 4) return;
+      drag.panning = true;
+      chart.$suppressClick = true;
+      canvas.classList.add("chart-panning");
+      try {
+        if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+      } catch (error) {
+        /* A pointer that is already gone cannot be captured; sliding still works. */
+      }
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (chart.$scatterZoom) panScatterChart(chart, pos.x - drag.lastX, pos.y - drag.lastY);
+    else panAnalysisChartByPixels(chart, pos.x - drag.lastX);
+    drag.lastX = pos.x;
+    drag.lastY = pos.y;
+  }, { passive: false });
+  const release = (event) => {
+    active.delete(event.pointerId);
+    if (drag && drag.pointerId === event.pointerId) {
+      drag = null;
+      canvas.classList.remove("chart-panning");
+    }
+    try {
+      if (canvas.hasPointerCapture && canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+    } catch (error) {
+      /* Capture may already have been released with the pointer. */
+    }
+    if (active.size < 2) pinch = null;
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+}
+
+function chartYAxisRatio(pixel, area, chart) {
+  const height = Math.max(1, area.bottom - area.top);
+  let ratio = (pixel - area.top) / height;
+  const reversed = chart.options && chart.options.scales && chart.options.scales.y && chart.options.scales.y.reverse;
+  if (!reversed) ratio = 1 - ratio;
+  return Math.min(1, Math.max(0, ratio));
+}
+
+function finiteAxis(min, max) {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1 };
+  if (max > min) return { min, max };
+  const pad = Math.abs(min) > 0 ? Math.abs(min) * 0.05 : 1;
+  return { min: min - pad, max: min + pad };
+}
+
+function clampAxisWindow(full, min, max) {
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  const minSpan = Math.max(fullSpan / 100, 1e-9);
+  let lo = Math.min(min, max);
+  let hi = Math.max(min, max);
+  let span = hi - lo;
+  if (span >= fullSpan * 0.995) return { min: full.min, max: full.max };
+  if (span < minSpan) {
+    const mid = (lo + hi) / 2;
+    span = minSpan;
+    lo = mid - span / 2;
+    hi = mid + span / 2;
+  }
+  if (lo < full.min) {
+    hi += full.min - lo;
+    lo = full.min;
+  }
+  if (hi > full.max) {
+    lo -= hi - full.max;
+    hi = full.max;
+  }
+  return { min: Math.max(full.min, lo), max: Math.min(full.max, hi) };
+}
+
+function setScatterRange(chart, xMin, xMax, yMin, yMax) {
+  if (!chart || !chart.$fullX || !chart.$fullY || !chart.options.scales) return;
+  const x = clampAxisWindow(chart.$fullX, xMin, xMax);
+  const y = clampAxisWindow(chart.$fullY, yMin, yMax);
+  chart.$viewX = x;
+  chart.$viewY = y;
+  chart.options.scales.x.min = x.min;
+  chart.options.scales.x.max = x.max;
+  chart.options.scales.y.min = y.min;
+  chart.options.scales.y.max = y.max;
+  chart.update("none");
+  syncAnalysisZoom(chart);
+}
+
+function zoomAxisWindow(full, view, factor, ratio) {
+  const fullSpan = Math.max(full.max - full.min, 1e-9);
+  let span = (view.max - view.min) / factor;
+  if (span >= fullSpan * 0.995) return { min: full.min, max: full.max };
+  span = Math.min(fullSpan, Math.max(fullSpan / 100, span));
+  const anchor = view.min + (view.max - view.min) * ratio;
+  let min = anchor - span * ratio;
+  let max = min + span;
+  if (min < full.min) {
+    max += full.min - min;
+    min = full.min;
+  }
+  if (max > full.max) {
+    min -= max - full.max;
+    max = full.max;
+  }
+  return { min: Math.max(full.min, min), max: Math.min(full.max, max) };
+}
+
+function zoomScatterChart(chart, factor, pixelX, pixelY) {
+  const viewX = analysisXView(chart);
+  const viewY = chart && chart.$viewY;
+  if (!chart || !viewX || !viewY || !Number.isFinite(factor) || factor <= 0) return;
+  const area = chart.chartArea;
+  const xRatio = pixelX == null || !area ? 0.5 : chartAxisRatio(pixelX, area);
+  const yRatio = pixelY == null || !area ? 0.5 : chartYAxisRatio(pixelY, area, chart);
+  const nextX = zoomAxisWindow(chart.$fullX, viewX, factor, xRatio);
+  const nextY = zoomAxisWindow(chart.$fullY, viewY, factor, yRatio);
+  setScatterRange(chart, nextX.min, nextX.max, nextY.min, nextY.max);
+}
+
+function scatterChartIsZoomed(chart) {
+  const viewX = analysisXView(chart);
+  const viewY = chart && chart.$viewY;
+  if (!chart || !chart.$fullX || !chart.$fullY || !viewX || !viewY) return false;
+  const xFull = Math.max(chart.$fullX.max - chart.$fullX.min, 1e-9);
+  const yFull = Math.max(chart.$fullY.max - chart.$fullY.min, 1e-9);
+  return (viewX.max - viewX.min) < xFull * 0.995 || (viewY.max - viewY.min) < yFull * 0.995;
+}
+
+function panScatterChart(chart, deltaX, deltaY) {
+  const viewX = analysisXView(chart);
+  const viewY = chart && chart.$viewY;
+  if (!chart || !viewX || !viewY || !scatterChartIsZoomed(chart)) return;
+  const area = chart.chartArea;
+  const width = Math.max(1, area.right - area.left);
+  const height = Math.max(1, area.bottom - area.top);
+  const shiftX = -deltaX / width * (viewX.max - viewX.min);
+  let shiftY = deltaY / height * (viewY.max - viewY.min);
+  if (chart.options.scales.y && chart.options.scales.y.reverse) shiftY = -shiftY;
+  setScatterRange(
+    chart,
+    viewX.min + shiftX,
+    viewX.max + shiftX,
+    viewY.min + shiftY,
+    viewY.max + shiftY,
+  );
+}
+
+function applyScatterPinch(chart, start, midX, midY, dist) {
+  if (!chart || !start || start.ySpan == null) return;
+  const area = chart.chartArea;
+  const factor = Math.max(0.05, dist / Math.max(start.dist, 1));
+  const xRatio = chartAxisRatio(midX, area);
+  const yRatio = chartYAxisRatio(midY == null ? area.top : midY, area, chart);
+  const xWindow = zoomAxisWindow(chart.$fullX, {
+    min: start.anchor - start.span * xRatio,
+    max: start.anchor + start.span * (1 - xRatio),
+  }, factor, xRatio);
+  const yWindow = zoomAxisWindow(chart.$fullY, {
+    min: start.yAnchor - start.ySpan * yRatio,
+    max: start.yAnchor + start.ySpan * (1 - yRatio),
+  }, factor, yRatio);
+  setScatterRange(chart, xWindow.min, xWindow.max, yWindow.min, yWindow.max);
+}
+
+function armScatterZoom(chart) {
+  if (!chart || !chart.scales || !chart.scales.x || !chart.scales.y) return;
+  chart.$scatterZoom = true;
+  chart.$fullX = finiteAxis(chart.scales.x.min, chart.scales.x.max);
+  chart.$fullY = finiteAxis(chart.scales.y.min, chart.scales.y.max);
+  chart.$viewX = { min: chart.$fullX.min, max: chart.$fullX.max };
+  chart.$viewY = { min: chart.$fullY.min, max: chart.$fullY.max };
+  setAnalysisZoomVisible(chart.canvas, true);
+  bindAnalysisZoom(chart.canvas);
+  syncAnalysisZoom(chart);
+}
+
+function armAnalysisZoom(chart, periodAxis) {
+  if (!chart || !chart.scales || !chart.scales.x) return;
+  chart.$periodAxis = Boolean(periodAxis);
+  chart.$fullX = {
+    min: chart.scales.x.min,
+    max: chart.scales.x.max,
+  };
+  chart.$viewX = { min: chart.$fullX.min, max: chart.$fullX.max };
+  setAnalysisZoomVisible(chart.canvas, true);
+  bindAnalysisZoom(chart.canvas);
+  syncAnalysisZoom(chart);
+}
+const SCATTER_METRICS = [
+  { id: "pace", label: "Pace", axis: "Pace (min/km)", digits: 2 },
+  { id: "hr", label: "Heart rate", axis: "Heart rate (bpm)", digits: 0 },
+  { id: "distance", label: "Distance", axis: "Distance (km)", digits: 2 },
+  { id: "duration", label: "Duration", axis: "Duration (h)", digits: 0 },
+  { id: "ascent", label: "Ascent", axis: "Ascent (m)", digits: 0 },
+  { id: "descent", label: "Descent", axis: "Descent (m)", digits: 0 },
+  { id: "temp", label: "Temperature", axis: "Temperature (°C)", digits: 1 },
+];
+const SUMMARY_UNITS = {
+  distance: { axis: "Distance (km)", digits: 2 },
+  duration: { axis: "Duration (h)", digits: 0 },
+  ascent: { axis: "Ascent (m)", digits: 0 },
+  descent: { axis: "Descent (m)", digits: 0 },
+  pace: { axis: "Pace (min/km)", digits: 2 },
+  hr: { axis: "Heart rate (bpm)", digits: 0 },
+};
+
+function maBandPercent() {
+  return maBandPercentFrom(state.maBandPct);
+}
+
+function setMaBandPercent(value) {
+  state.maBandPct = maBandPercentFrom(value);
+  const shown = String(state.maBandPct);
+  if ($("heart-band") && $("heart-band").value !== shown) $("heart-band").value = shown;
+  if ($("heart-band-input") && $("heart-band-input").value !== shown) $("heart-band-input").value = shown;
+}
+
+function maBandPercentFrom(value) {
+  const number = Math.round(Number(value));
+  if (!Number.isFinite(number)) return 5;
+  return Math.min(50, Math.max(5, number));
+}
+
+function isoToUtc(iso) {
+  const parts = String(iso).split("-").map(Number);
+  return Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+}
+
+function utcToIso(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function formatAnalysisTooltip(metric, value, source) {
+  if (value == null || !Number.isFinite(value)) return "";
+  if (metric === "distance") return `${Math.round(value)} km`;
+  if (metric === "duration") {
+    const minutes = source === "scatter" ? value : value * 60;
+    return formatHoursMinutes(minutes);
+  }
+  if (metric === "pace") return `${formatPace(value)} /km`;
+  if (metric === "temp") return `${(Math.round(value * 10) / 10).toFixed(1)} C`;
+  if (metric === "ascent" || metric === "descent") return `${Math.round(value)} m`;
+  if (metric === "hr") return `${Math.round(value)} bpm`;
+  if (metric === "zone-hour") return formatHoursMinutes(value * 60);
+  if (metric === "zone-percent") return `${(Math.round(value * 10) / 10).toFixed(1)}%`;
+  return String(value);
+}
+
+function defaultHrZones(max) {
+  const zones = [0.5, 0.6, 0.7, 0.8, 0.9].map((pct) => Math.round(max * pct));
+  for (let i = 1; i < zones.length; i += 1) {
+    if (zones[i] <= zones[i - 1]) zones[i] = zones[i - 1] + 1;
+  }
+  if (zones[4] >= max) zones[4] = max - 1;
+  for (let i = 3; i >= 0; i -= 1) {
+    if (zones[i] >= zones[i + 1]) zones[i] = zones[i + 1] - 1;
+  }
+  if (zones[0] < 1) zones[0] = 1;
+  return zones;
+}
+
+function hrPct(value, max) {
+  if (max <= 1) return 0;
+  return ((value - 1) / (max - 1)) * 100;
+}
+
+function hrZonesDirty() {
+  const draft = state.hrDraft;
+  const saved = state.hrSaved;
+  if (!draft || draft.max == null) return false;
+  if (!saved || saved.max == null) return true;
+  if (draft.max !== saved.max) return true;
+  const left = draft.zones || [];
+  const right = saved.zones || [];
+  if (left.length !== right.length) return true;
+  return left.some((value, index) => value !== right[index]);
+}
+
+function setZoneNote(text) {
+  const note = $("hr-zone-note");
+  if (!note) return;
+  note.hidden = !text;
+  note.textContent = text || "";
+}
+
+function setHrProgress(done, total, visible) {
+  document.querySelectorAll(".hr-progress").forEach((box) => {
+    box.hidden = !visible;
+  });
+  const pct = total ? Math.max(0, Math.min(100, (100 * done) / total)) : 0;
+  document.querySelectorAll("[data-hr-progress]").forEach((bar) => {
+    bar.style.width = `${pct}%`;
+  });
+  const text = visible ? `Calculating heart-rate metrics… ${done} / ${total}` : "";
+  document.querySelectorAll("[data-hr-progress-label]").forEach((el) => {
+    el.textContent = text;
+  });
+  ["hr-zone-apply", "hr-zone-recalc", "hr-zone-reset", "hr-max-input"].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = Boolean(state.hrJob);
+  });
+}
+
+function hrActivityMap() {
+  const raw = state.hrMetrics && state.hrMetrics.activities;
+  if (!raw || typeof raw !== "object") return {};
+  return raw;
+}
+
+function missingHrIds() {
+  const have = hrActivityMap();
+  return state.activities
+    .map((activity) => activity.id)
+    .filter((id) => !Object.prototype.hasOwnProperty.call(have, id));
+}
+
+function currentMaxInput() {
+  const input = $("hr-max-input");
+  if (!input) return null;
+  const raw = input.value.trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const max = Number(raw);
+  if (max < 100 || max > 230) return null;
+  return max;
+}
+
+function hrDraftError(draft) {
+  if (!draft || !Number.isInteger(draft.max) || draft.max < 100 || draft.max > 230) {
+    return "Maximum heart rate must be an integer from 100 to 230";
+  }
+  const zones = draft.zones || [];
+  if (zones.length !== 5) return "Heart rate zones must be five integer bounds";
+  const names = ["Zone 1 lower bound", "Zone 2 lower bound", "Zone 3 lower bound", "Zone 4 lower bound", "Zone 5 lower bound"];
+  let prev = 0;
+  for (let i = 0; i < 5; i += 1) {
+    const value = zones[i];
+    if (!Number.isInteger(value)) return `${names[i]} must be an integer`;
+    if (value < 1 || value > draft.max) return `${names[i]} must be between 1 and the maximum heart rate`;
+    if (value <= prev) return `${names[i]} must be greater than the previous bound`;
+    if (i === 4 && value >= draft.max) return "Zone 5 lower bound must be below the maximum heart rate";
+    prev = value;
+  }
+  return "";
+}
+
+function ensureHrZoneStructure() {
+  const track = $("hr-zone-track");
+  const handles = $("hr-zone-handles");
+  if (!track || !handles) return;
+  if (track.childElementCount === 6 && handles.childElementCount === 5) return;
+  track.replaceChildren();
+  const gap = document.createElement("div");
+  gap.className = "zone-seg";
+  gap.dataset.zone = "gap";
+  track.append(gap);
+  for (let i = 0; i < 5; i += 1) {
+    const seg = document.createElement("div");
+    seg.className = "zone-seg";
+    seg.dataset.zone = String(i);
+    seg.style.background = HR_ZONE_COLORS[i];
+    track.append(seg);
+  }
+  handles.replaceChildren();
+  for (let i = 0; i < 5; i += 1) {
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "zone-handle";
+    handle.dataset.index = String(i);
+    handle.setAttribute("role", "slider");
+    handle.setAttribute("aria-label", `${HR_ZONE_NAMES[i]} lower bound`);
+    handle.addEventListener("pointerdown", (event) => startHrDrag(event, i), { passive: false });
+    handle.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const zones = state.hrDraft && state.hrDraft.zones;
+      if (!zones) return;
+      moveHrHandle(i, zones[i] + (event.key === "ArrowRight" ? 1 : -1));
+    });
+    handles.append(handle);
+  }
+}
+
+function positionHrZoneSlider() {
+  const draft = state.hrDraft;
+  const slider = $("hr-zone-slider");
+  const track = $("hr-zone-track");
+  const handles = $("hr-zone-handles");
+  const caption = $("hr-zone-caption");
+  if (!slider || !track || !handles || !caption || !draft || draft.max == null || !draft.zones) {
+    if (slider) slider.hidden = true;
+    if (caption) caption.replaceChildren();
+    const valueBox = $("hr-zone-values");
+    if (valueBox) valueBox.replaceChildren();
+    return;
+  }
+  slider.hidden = false;
+  ensureHrZoneStructure();
+  const max = draft.max;
+  const zones = draft.zones;
+  const gap = track.querySelector('[data-zone="gap"]');
+  if (gap) {
+    const width = hrPct(zones[0], max);
+    gap.style.left = "0%";
+    gap.style.width = `${width}%`;
+    gap.style.background = "#e7e0d4";
+  }
+  const edges = zones.concat([max]);
+  for (let i = 0; i < 5; i += 1) {
+    const seg = track.querySelector(`[data-zone="${i}"]`);
+    if (!seg) continue;
+    const left = hrPct(edges[i], max);
+    const right = hrPct(edges[i + 1], max);
+    seg.style.left = `${left}%`;
+    seg.style.width = `${Math.max(0, right - left)}%`;
+  }
+  const buttons = handles.querySelectorAll(".zone-handle");
+  buttons.forEach((handle, i) => {
+    const min = i === 0 ? 1 : zones[i - 1] + 1;
+    const limit = i === 4 ? max - 1 : zones[i + 1] - 1;
+    handle.style.left = `${hrPct(zones[i], max)}%`;
+    handle.style.zIndex = String(i + 1);
+    handle.setAttribute("aria-valuemin", String(min));
+    handle.setAttribute("aria-valuemax", String(limit));
+    handle.setAttribute("aria-valuenow", String(zones[i]));
+    handle.setAttribute("aria-valuetext", `${HR_ZONE_NAMES[i]} lower bound ${zones[i]} bpm`);
+  });
+  const valueBox = $("hr-zone-values");
+  if (valueBox) {
+    if (valueBox.childElementCount !== zones.length) {
+      valueBox.replaceChildren();
+      zones.forEach(() => {
+        const label = document.createElement("span");
+        label.className = "zone-value";
+        valueBox.append(label);
+      });
+    }
+    valueBox.querySelectorAll(".zone-value").forEach((label, i) => {
+      label.textContent = String(zones[i]);
+      label.style.left = `${hrPct(zones[i], max)}%`;
+    });
+  }
+  caption.replaceChildren();
+  for (let i = 0; i < 5; i += 1) {
+    const span = document.createElement("span");
+    span.style.color = HR_ZONE_COLORS[i];
+    span.textContent = i < 4
+      ? `${HR_ZONE_NAMES[i]} ${zones[i]}–${zones[i + 1]}`
+      : `${HR_ZONE_NAMES[i]} ${zones[i]}+`;
+    caption.append(span);
+  }
+}
+
+function paintHrZoneStatus() {
+  if (state.hrJob) return;
+  if (hrZonesDirty()) {
+    setZoneNote("Zone edits are not saved until Apply.");
+    return;
+  }
+  const metrics = state.hrMetrics;
+  if (metrics && metrics.pack_changed) {
+    setZoneNote("The activity pack was rebuilt after these metrics were saved. Re-calculate to refresh existing workouts.");
+    return;
+  }
+  if (metrics && metrics.zones_stale) {
+    setZoneNote("Zone bounds changed after the last calculation. Re-calculate to update time in each zone.");
+  }
+}
+
+function paintHrZoneEditor() {
+  const input = $("hr-max-input");
+  const draft = state.hrDraft || { max: null, zones: null };
+  if (input && document.activeElement !== input) {
+    input.value = draft.max == null ? "" : String(draft.max);
+  }
+  positionHrZoneSlider();
+  paintHrZoneStatus();
+}
+
+function syncHrZoneEditor(settings, force) {
+  const saved = {
+    max: settings && settings.max_hr != null ? Number(settings.max_hr) : null,
+    zones: settings && Array.isArray(settings.hr_zones) ? settings.hr_zones.map(Number) : null,
+  };
+  state.hrSaved = saved;
+  if (!force && state.hrDraft && hrZonesDirty()) {
+    paintHrZoneEditor();
+    return;
+  }
+  state.hrDraft = {
+    max: saved.max,
+    zones: saved.zones ? saved.zones.slice() : null,
+  };
+  paintHrZoneEditor();
+}
+
+function onHrMaxInput() {
+  const max = currentMaxInput();
+  if (max == null) return;
+  if (state.hrDraft && state.hrDraft.max === max) return;
+  state.hrDraft = { max, zones: defaultHrZones(max) };
+  positionHrZoneSlider();
+  paintHrZoneStatus();
+}
+
+function resetHrZones() {
+  const max = currentMaxInput() || (state.hrDraft && state.hrDraft.max);
+  if (max == null) {
+    setZoneNote("Enter a maximum heart rate from 100 to 230.");
+    return;
+  }
+  state.hrDraft = { max, zones: defaultHrZones(max) };
+  paintHrZoneEditor();
+}
+
+function moveHrHandle(index, value) {
+  if (state.hrJob) return;
+  const draft = state.hrDraft;
+  if (!draft || !draft.zones) return;
+  const zones = draft.zones.slice();
+  const min = index === 0 ? 1 : zones[index - 1] + 1;
+  const max = index === 4 ? draft.max - 1 : zones[index + 1] - 1;
+  zones[index] = Math.max(min, Math.min(max, Math.round(value)));
+  state.hrDraft = { max: draft.max, zones };
+  positionHrZoneSlider();
+  paintHrZoneStatus();
+}
+
+function startHrDrag(event, index) {
+  if (state.hrJob) return;
+  state.hrDragging = true;
+  bindSliderPointerDrag(event, (ev) => {
+    const track = $("hr-zone-track");
+    const draft = state.hrDraft;
+    if (!track || !draft || draft.max == null) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = rect.width ? (ev.clientX - rect.left) / rect.width : 0;
+    moveHrHandle(index, 1 + ratio * (draft.max - 1));
+  }, () => {
+    state.hrDragging = false;
+  });
+}
+
+async function applyHrZones() {
+  const max = currentMaxInput();
+  const draft = {
+    max,
+    zones: state.hrDraft && state.hrDraft.zones ? state.hrDraft.zones.slice() : null,
+  };
+  if (draft.max != null && state.hrDraft && state.hrDraft.max !== draft.max) {
+    draft.zones = defaultHrZones(draft.max);
+  }
+  const error = hrDraftError(draft);
+  if (error) {
+    setZoneNote(error);
+    return;
+  }
+  const response = await fetch("/api/admin/settings", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ max_hr: draft.max, hr_zones: draft.zones }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    setZoneNote(payload.detail || "Could not save heart-rate zones.");
+    return;
+  }
+  state.settings = Object.assign({}, state.settings || {}, payload.settings || {});
+  syncHrZoneEditor(payload.settings || {}, true);
+  setZoneNote("Heart-rate zones saved.");
+  try {
+    await loadHrMetrics();
+  } catch (loadError) {
+    setZoneNote(loadError.message || "Could not load heart-rate metrics");
+  }
+  paintHrZoneStatus();
+  if (state.view === "analysis") renderAnalysis();
+}
+
+async function loadHrMetrics() {
+  const response = await fetch("/api/analysis/heart", { credentials: "same-origin" });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail || "Could not load heart-rate metrics");
+  state.hrMetrics = payload;
+  state.hrError = "";
+  return payload;
+}
+
+async function runHrJob(ids, reset) {
+  if (state.hrJob || !ids.length) return;
+  state.hrJob = true;
+  setHrProgress(0, ids.length, true);
+  try {
+    for (let i = 0; i < ids.length; i += HR_BATCH) {
+      const batch = ids.slice(i, i + HR_BATCH);
+      const response = await fetch("/api/admin/hr-metrics", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: batch, reset: Boolean(reset) && i === 0 }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "Calculation failed");
+      setHrProgress(Math.min(ids.length, i + batch.length), ids.length, true);
+    }
+    await loadHrMetrics();
+    setZoneNote("Heart-rate metrics saved.");
+  } catch (error) {
+    state.hrError = error.message || "Calculation failed";
+    setZoneNote(state.hrError);
+  } finally {
+    state.hrJob = false;
+    setHrProgress(0, 0, false);
+    paintHrZoneStatus();
+    if (state.view === "analysis") renderAnalysis();
+  }
+}
+
+async function maybeFillMissingHr() {
+  if (!state.user || state.user.role !== "admin" || state.hrJob) return;
+  const metrics = state.hrMetrics;
+  if (!metrics || metrics.max_hr == null || !metrics.zones) return;
+  const missing = missingHrIds();
+  if (!missing.length) return;
+  await runHrJob(missing, false);
+}
+
+async function refreshHrAndAnalysis() {
+  try {
+    await loadHrMetrics();
+    if (state.view === "analysis") renderAnalysis();
+    paintHrZoneStatus();
+    await maybeFillMissingHr();
+  } catch (error) {
+    state.hrError = error.message || "Could not load heart-rate metrics";
+    setZoneNote(state.hrError);
+    if (state.view === "analysis") renderAnalysis();
+  }
+}
+
+async function recalculateHr() {
+  if (state.hrJob) return;
+  if (hrZonesDirty()) {
+    window.alert("Apply the zone settings before calculating.");
+    return;
+  }
+  if (!state.hrSaved || state.hrSaved.max == null) {
+    window.alert("Apply a maximum heart rate and zone bounds before calculating.");
+    return;
+  }
+  const ids = state.activities.map((activity) => activity.id);
+  if (!ids.length) {
+    setZoneNote("No activities to calculate.");
+    return;
+  }
+  await runHrJob(ids, true);
+}
+
+function periodOf(activity, unit) {
+  if (!activity.date || activity.date.length < 4) return null;
+  return unit === "month" ? activity.date.slice(0, 7) : activity.date.slice(0, 4);
+}
+
+function periodKeys(activities, unit) {
+  const found = [];
+  activities.forEach((activity) => {
+    const key = periodOf(activity, unit);
+    if (key) found.push(key);
+  });
+  if (!found.length) return [];
+  found.sort();
+  const start = found[0];
+  const end = found[found.length - 1];
+  if (unit === "month") {
+    const months = [];
+    let year = Number(start.slice(0, 4));
+    let month = Number(start.slice(5, 7));
+    const endYear = Number(end.slice(0, 4));
+    const endMonth = Number(end.slice(5, 7));
+    while (year < endYear || (year === endYear && month <= endMonth)) {
+      months.push(`${year}-${String(month).padStart(2, "0")}`);
+      month += 1;
+      if (month > 12) {
+        month = 1;
+        year += 1;
+      }
+    }
+    return months;
+  }
+  const years = [];
+  const from = Number(start);
+  const to = Number(end);
+  for (let year = from; year <= to; year += 1) years.push(String(year));
+  return years;
+}
+
+function analysisTypes(activities) {
+  return Array.from(new Set(activities.map((activity) => activity.type || "activity"))).sort();
+}
+
+function analysisTypeColor(type) {
+  const types = analysisTypes(state.activities || []);
+  const index = types.indexOf(type || "activity");
+  return ACTIVITY_COLOR_PALETTE[(index < 0 ? 0 : index) % ACTIVITY_COLOR_PALETTE.length];
+}
+
+function scatterValue(activity, id) {
+  if (id === "pace") return paceFromSpeed(activity.avg_speed_mps);
+  if (id === "hr") return activity.avg_hr == null ? null : Number(activity.avg_hr);
+  if (id === "distance") return activity.distance_m == null ? null : Number(activity.distance_m) / 1000;
+  if (id === "duration") return activity.duration_s == null ? null : Number(activity.duration_s) / 60;
+  if (id === "ascent") return activity.ascent_m == null ? null : Number(activity.ascent_m);
+  if (id === "descent") return activity.descent_m == null ? null : Number(activity.descent_m);
+  if (id === "temp") return activity.avg_temp_c == null ? null : Number(activity.avg_temp_c);
+  return null;
+}
+
+function summaryMetricValue(activity, metric) {
+  if (metric === "duration") {
+    return activity.duration_s == null ? null : Number(activity.duration_s) / 3600;
+  }
+  return scatterValue(activity, metric);
+}
+
+function mean(values) {
+  if (!values.length) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function replaceAnalysisChart(key, canvas, config) {
+  if (!canvas) return null;
+  if (state.analysisCharts[key]) state.analysisCharts[key].destroy();
+  state.analysisCharts[key] = new Chart(canvas, config);
+  return state.analysisCharts[key];
+}
+
+function dropAnalysisChart(key) {
+  if (state.analysisCharts[key]) {
+    state.analysisCharts[key].destroy();
+    delete state.analysisCharts[key];
+  }
+}
+
+function buildSummary(activities, unit, metric, agg) {
+  const periods = periodKeys(activities, unit);
+  const types = analysisTypes(activities);
+  const buckets = {};
+  types.forEach((type) => {
+    buckets[type] = {};
+    periods.forEach((period) => {
+      buckets[type][period] = [];
+    });
+  });
+  activities.forEach((activity) => {
+    const period = periodOf(activity, unit);
+    if (!period || !buckets[activity.type || "activity"]) return;
+    const value = summaryMetricValue(activity, metric);
+    if (value == null) return;
+    buckets[activity.type || "activity"][period].push(value);
+  });
+  return {
+    periods,
+    datasets: types.map((type) => ({
+      type,
+      data: periods.map((period) => {
+        const values = buckets[type][period];
+        if (!values.length) return agg === "total" ? 0 : null;
+        const sum = values.reduce((total, value) => total + value, 0);
+        if (agg === "total") return sum;
+        return { y: sum / values.length, count: values.length };
+      }),
+    })),
+  };
+}
+
+function renderSummaryChart() {
+  const activities = attributeActivities();
+  const metric = $("summary-metric") ? $("summary-metric").value : "distance";
+  const agg = metric === "pace" || metric === "hr" ? "average" : ($("summary-agg") ? $("summary-agg").value : "total");
+  const unit = $("summary-unit") ? $("summary-unit").value : "year";
+  const style = $("summary-style") ? $("summary-style").value : "line";
+  const empty = $("summary-empty");
+  if (!activities.length) {
+    if (empty) empty.hidden = false;
+    dropAnalysisChart("summary");
+    setAnalysisZoomVisible($("summary-chart"), false);
+    return;
+  }
+  if (empty) empty.hidden = true;
+  const built = buildSummary(activities, unit, metric, agg);
+  const stacked = style === "bar" && agg === "total";
+  const unitInfo = SUMMARY_UNITS[metric] || SUMMARY_UNITS.distance;
+  const yTitle = `${agg === "average" ? "Average " : "Total "}${unitInfo.axis}`;
+  const scales = {
+    x: periodScale(built.periods, stacked),
+    y: {
+      stacked,
+      beginAtZero: metric !== "pace",
+      reverse: metric === "pace",
+      title: { display: true, text: yTitle },
+      ticks: metric === "duration" ? { callback: (value) => String(Math.round(Number(value))) } : {},
+    },
+  };
+  armAnalysisZoom(replaceAnalysisChart("summary", $("summary-chart"), {
+    type: style,
+    data: {
+      datasets: built.datasets.map((series) => ({
+        label: formatType(series.type),
+        data: periodPoints(series.data),
+        backgroundColor: analysisTypeColor(series.type),
+        borderColor: analysisTypeColor(series.type),
+        borderWidth: style === "bar" ? 0 : undefined,
+        tension: 0.2,
+        spanGaps: false,
+        pointRadius: style === "line" ? 3 : 0,
+      })),
+    },
+    options: {
+      animation: false,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "bottom" },
+        tooltip: {
+          callbacks: {
+            title(items) {
+              return periodTickTitle(built.periods, items);
+            },
+            label(item) {
+              const text = `${item.dataset.label}: ${formatAnalysisTooltip(metric, item.parsed.y, "summary")}`;
+              return agg === "average" ? tooltipWithCount(item, text) : text;
+            },
+          },
+        },
+      },
+      scales,
+    },
+  }), true);
+}
+
+function monthLastDay(ym) {
+  const parts = ym.split("-").map(Number);
+  return new Date(Date.UTC(parts[0], parts[1], 0)).toISOString().slice(0, 10);
+}
+
+function shiftYearMonth(ym, delta) {
+  let year = Number(ym.slice(0, 4));
+  let month = Number(ym.slice(5, 7)) + delta;
+  while (month < 1) {
+    month += 12;
+    year -= 1;
+  }
+  while (month > 12) {
+    month -= 12;
+    year += 1;
+  }
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+function shiftIsoDate(iso, days) {
+  const parts = iso.split("-").map(Number);
+  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days)).toISOString().slice(0, 10);
+}
+
+function monthSequence(activities) {
+  const keys = activities
+    .map((activity) => (activity.date && activity.date.length >= 7 ? activity.date.slice(0, 7) : null))
+    .filter(Boolean)
+    .sort();
+  if (!keys.length) return [];
+  const end = keys[keys.length - 1];
+  const months = [];
+  let year = Number(keys[0].slice(0, 4));
+  let month = Number(keys[0].slice(5, 7));
+  const endYear = Number(end.slice(0, 4));
+  const endMonth = Number(end.slice(5, 7));
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    months.push(`${year}-${String(month).padStart(2, "0")}`);
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return months;
+}
+
+function renderHeartCharts() {
+  const note = $("analysis-heart-note");
+  const activities = attributeActivities();
+  const metrics = state.hrMetrics;
+  const zonesReady = Boolean(metrics && metrics.max_hr != null && metrics.zones);
+  if (note && !state.hrJob) {
+    let message = "";
+    if (state.hrError) {
+      message = state.hrError;
+    } else if (!metrics) {
+      message = "";
+    } else if (!zonesReady) {
+      message = state.user && state.user.role === "admin"
+        ? "Set a maximum heart rate under Admin, then Apply."
+        : "An admin needs to set heart-rate zones before this section can be calculated.";
+    } else if (metrics.zones_stale) {
+      message = "Zone bounds changed after the last calculation. The zone chart updates after an admin runs Re-calculate. Minimum and maximum heart rate are still shown.";
+    } else if (!(state.user && state.user.role === "admin") && missingHrIds().length) {
+      message = "Some activities have no saved heart-rate metrics yet. An admin can calculate them from Heart rate zones.";
+    }
+    note.hidden = !message;
+    note.textContent = message;
+  }
+
+  const unit = $("heart-unit") ? $("heart-unit").value : "year";
+  const mode = $("heart-mode") ? $("heart-mode").value : "duration";
+  const periods = periodKeys(activities, unit);
+  const byId = hrActivityMap();
+  const zoneTotals = periods.map(() => [0, 0, 0, 0, 0]);
+  const lines = periods.map(() => ({ min: [], avg: [], max: [] }));
+  activities.forEach((activity) => {
+    const period = periodOf(activity, unit);
+    const index = periods.indexOf(period);
+    if (index < 0) return;
+    const row = byId[activity.id];
+    if (row && Array.isArray(row.zone_s)) {
+      row.zone_s.forEach((seconds, zone) => {
+        zoneTotals[index][zone] += Number(seconds) || 0;
+      });
+    }
+    if (row && row.min_hr != null) lines[index].min.push(Number(row.min_hr));
+    if (activity.avg_hr != null) lines[index].avg.push(Number(activity.avg_hr));
+    if (row && row.max_hr != null) lines[index].max.push(Number(row.max_hr));
+  });
+
+  const showZones = zonesReady && metrics && !metrics.zones_stale && periods.length > 0;
+  const zoneCanvas = $("heart-zone-chart");
+  if (zoneCanvas && zoneCanvas.parentElement) zoneCanvas.parentElement.hidden = !showZones;
+  const zoneHeading = $("heart-zone-heading");
+  if (zoneHeading) {
+    zoneHeading.textContent = mode === "percent"
+      ? "% of activity duration breakdown by heart rate zone"
+      : "Duration of activity breakdown by heart rate zone";
+    zoneHeading.hidden = !showZones;
+  }
+  if (!showZones) dropAnalysisChart("zones");
+  if (showZones) {
+    const datasets = HR_ZONE_NAMES.map((label, zone) => ({
+      label,
+      data: periodPoints(zoneTotals.map((row) => {
+        const hours = row.map((seconds) => seconds / 3600);
+        const total = hours.reduce((sum, value) => sum + value, 0);
+        if (mode === "percent") return total ? (100 * hours[zone]) / total : 0;
+        return hours[zone];
+      })),
+      backgroundColor: HR_ZONE_COLORS[zone],
+      borderWidth: 0,
+    }));
+    const scales = {
+      x: periodScale(periods, true),
+      y: {
+        stacked: true,
+        beginAtZero: true,
+        min: mode === "percent" ? 0 : undefined,
+        max: mode === "percent" ? 100 : undefined,
+        title: { display: true, text: mode === "percent" ? "% of duration" : "Duration (h)" },
+        ticks: { callback: (value) => String(Math.round(Number(value))) },
+      },
+    };
+    const zoneChart = replaceAnalysisChart("zones", $("heart-zone-chart"), {
+      type: "bar",
+      data: { datasets },
+      options: {
+        animation: false,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: "bottom" },
+          tooltip: {
+            callbacks: {
+              title(items) {
+                return periodTickTitle(periods, items);
+              },
+              label(item) {
+                const kind = mode === "percent" ? "zone-percent" : "zone-hour";
+                return `${item.dataset.label}: ${formatAnalysisTooltip(kind, item.parsed.y)}`;
+              },
+            },
+          },
+        },
+        scales,
+      },
+    });
+    if (mode === "percent" && zoneChart) zoneChart.$fixedY = { min: 0, max: 100 };
+    armAnalysisZoom(zoneChart, true);
+  } else if (!periods.length) {
+    dropAnalysisChart("zones");
+  }
+
+  const showLines = zonesReady && periods.length > 0;
+  const lineCanvas = $("heart-line-chart");
+  if (lineCanvas && lineCanvas.parentElement) lineCanvas.parentElement.hidden = !showLines;
+  if ($("heart-line-heading")) $("heart-line-heading").hidden = !showLines;
+  if (showLines) {
+    const lineScales = {
+      x: periodScale(periods),
+      y: { beginAtZero: false, title: { display: true, text: "Heart rate (bpm)" } },
+    };
+    const series = [
+      ["Min. heart rate", lines.map((bucket) => meanCount(bucket.min)), "#5c4d8a"],
+      ["Heart rate", lines.map((bucket) => meanCount(bucket.avg)), "#fd7121"],
+      ["Max. heart rate", lines.map((bucket) => meanCount(bucket.max)), "#9b2335"],
+    ];
+    armAnalysisZoom(replaceAnalysisChart("hrlines", $("heart-line-chart"), {
+      type: "line",
+      data: {
+        datasets: series.map((item) => ({
+          label: item[0],
+          data: periodPoints(item[1]),
+          borderColor: item[2],
+          backgroundColor: item[2],
+          tension: 0.2,
+          spanGaps: false,
+          pointRadius: 3,
+        })),
+      },
+      options: {
+        animation: false,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: "bottom" },
+          tooltip: {
+            callbacks: {
+              title(items) {
+                return periodTickTitle(periods, items);
+              },
+              label(item) {
+                return tooltipWithCount(item, `${item.dataset.label}: ${formatAnalysisTooltip("hr", item.parsed.y)}`);
+              },
+            },
+          },
+        },
+        scales: lineScales,
+      },
+    }), true);
+  } else {
+    dropAnalysisChart("hrlines");
+  }
+
+  renderMaChart(activities);
+}
+
+function renderMaChart(activities) {
+  const previous = state.analysisCharts.ma;
+  const savedView = previous && previous.$viewX ? { min: previous.$viewX.min, max: previous.$viewX.max } : null;
+  const savedFull = previous && previous.$fullX ? { min: previous.$fullX.min, max: previous.$fullX.max } : null;
+  const months = monthSequence(activities);
+  const maPoints = months.map((month) => {
+    const end = monthLastDay(month);
+    const start = `${shiftYearMonth(month, -1)}-01`;
+    const values = [];
+    activities.forEach((activity) => {
+      if (activity.avg_hr == null || !activity.date) return;
+      if (activity.date >= start && activity.date <= end) values.push(Number(activity.avg_hr));
+    });
+    return { x: isoToUtc(end), y: values.length >= 5 ? mean(values) : null };
+  });
+  if (!months.length) {
+    setAnalysisZoomVisible($("heart-ma-chart"), false);
+    dropAnalysisChart("ma");
+    return;
+  }
+  const known = maPoints.filter((point) => point.y != null);
+  const lineAt = (x) => {
+    if (!known.length || !Number.isFinite(x)) return null;
+    if (x <= known[0].x) return known[0].y;
+    const last = known[known.length - 1];
+    if (x >= last.x) return last.y;
+    for (let i = 1; i < known.length; i += 1) {
+      if (x > known[i].x) continue;
+      const left = known[i - 1];
+      const right = known[i];
+      const span = right.x - left.x;
+      if (!span || span > 40 * 86400000) return null;
+      return left.y + ((right.y - left.y) * (x - left.x)) / span;
+    }
+    return last.y;
+  };
+  const band = maBandPercent() / 100;
+  const byType = {};
+  activities.forEach((activity) => {
+    if (activity.avg_hr == null || !activity.date || activity.date.length < 10) return;
+    const type = activity.type || "activity";
+    const point = {
+      x: isoToUtc(activity.date),
+      y: Number(activity.avg_hr),
+      activityId: activity.id,
+      activityDate: activity.date,
+      activityName: activityDisplayName(activity),
+    };
+    const average = lineAt(point.x);
+    point.within = average != null && average > 0 && Math.abs(point.y - average) <= band * average;
+    if (!byType[type]) byType[type] = [];
+    byType[type].push(point);
+  });
+  const dotDatasets = [];
+  Object.keys(byType).sort().forEach((type) => {
+    const color = analysisTypeColor(type);
+    const light = lightenColor(color);
+    const points = byType[type];
+    const name = formatType(type);
+    dotDatasets.push({
+      type: "scatter",
+      label: `${name} out of range`,
+      data: points.filter((point) => !point.within),
+      pointStyle: "circle",
+      backgroundColor: color,
+      borderColor: color,
+      pointBackgroundColor: color,
+      pointBorderColor: color,
+      pointBorderWidth: 0,
+      pointRadius: 3.5,
+      pointHoverRadius: 5,
+    });
+    dotDatasets.push({
+      type: "scatter",
+      label: `${name} in range`,
+      data: points.filter((point) => point.within),
+      pointStyle: "triangle",
+      backgroundColor: "rgba(255, 255, 255, 0)",
+      borderColor: light,
+      borderWidth: 2,
+      pointBackgroundColor: "rgba(255, 255, 255, 0)",
+      pointBorderColor: light,
+      pointBorderWidth: 2,
+      pointRadius: 6,
+      pointHoverRadius: 7,
+    });
+  });
+  armAnalysisZoom(replaceAnalysisChart("ma", $("heart-ma-chart"), {
+    type: "line",
+    data: {
+      datasets: [
+        {
+          type: "line",
+          label: "2-month moving avg. heart rate",
+          data: maPoints,
+          borderColor: "#111111",
+          backgroundColor: "rgba(0, 0, 0, 0)",
+          borderWidth: 2,
+          pointRadius: 0,
+          pointStyle: "line",
+          fill: false,
+          spanGaps: false,
+          tension: 0.15,
+        },
+      ].concat(dotDatasets),
+    },
+      options: {
+      animation: false,
+      maintainAspectRatio: false,
+      onClick: openChartActivity,
+      onHover: pointActivityCursor,
+      plugins: {
+        legend: {
+          position: "bottom",
+          labels: { usePointStyle: true, boxHeight: 10 },
+        },
+        tooltip: {
+          callbacks: {
+            title(items) {
+              const value = items[0] && items[0].parsed ? items[0].parsed.x : null;
+              return value == null ? "" : utcToIso(value);
+            },
+            label(item) {
+              return `${item.dataset.label}: ${formatAnalysisTooltip("hr", item.parsed.y)}`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          type: "linear",
+          ticks: {
+            maxTicksLimit: 8,
+            maxRotation: 0,
+            autoSkip: true,
+            callback(value) {
+              return utcToIso(value);
+            },
+          },
+          title: { display: true, text: "Date" },
+        },
+        y: { title: { display: true, text: "Heart rate (bpm)" } },
+      },
+    },
+  }));
+  const chart = state.analysisCharts.ma;
+  if (!chart || !savedView || !savedFull || !chart.$fullX) return;
+  const same = Math.abs(chart.$fullX.min - savedFull.min) < 1 && Math.abs(chart.$fullX.max - savedFull.max) < 1;
+  if (same) setAnalysisXRange(chart, savedView.min, savedView.max);
+}
+
+function metricMeta(id) {
+  return SCATTER_METRICS.filter((metric) => metric.id === id)[0];
+}
+
+function scatterTickLabel(metric, meta, value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "";
+  if (metric === "duration") return String(Math.round(number / 60));
+  const digits = meta && Number.isFinite(meta.digits) ? meta.digits : 0;
+  if (digits <= 0) return String(Math.round(number));
+  const factor = 10 ** digits;
+  return (Math.round(number * factor) / factor).toFixed(digits);
+}
+
+function scatterAxis(metric, meta, reverse) {
+  const scale = {
+    title: { display: true, text: meta ? meta.axis : "" },
+    ticks: {
+      includeBounds: false,
+      callback: (value) => scatterTickLabel(metric, meta, value),
+    },
+  };
+  if (reverse) scale.reverse = true;
+  return scale;
+}
+
+function fillSelect(select, options, value) {
+  if (!select) return;
+  select.replaceChildren();
+  options.forEach((option) => {
+    const el = document.createElement("option");
+    el.value = option.id;
+    el.textContent = option.label;
+    select.append(el);
+  });
+  if (options.some((option) => option.id === value)) select.value = value;
+}
+
+function scatterOptions(blocked, includeDisable) {
+  const options = [];
+  if (includeDisable) options.push({ id: "disable", label: "Disable" });
+  SCATTER_METRICS.forEach((metric) => {
+    if (blocked.indexOf(metric.id) === -1) options.push(metric);
+  });
+  return options;
+}
+
+function paintScatterMenus() {
+  const choice = state.scatterChoice;
+  const sizeBlock = choice.size === "disable" ? [] : [choice.size];
+  fillSelect($("scatter-x"), scatterOptions([choice.y].concat(sizeBlock), false), choice.x);
+  fillSelect($("scatter-y"), scatterOptions([choice.x].concat(sizeBlock), false), choice.y);
+  fillSelect($("scatter-size"), scatterOptions([choice.x, choice.y], true), choice.size);
+}
+
+function chooseScatter(axis, value) {
+  const choice = state.scatterChoice;
+  choice[axis] = value;
+  const order = [axis].concat(["x", "y", "size"].filter((key) => key !== axis));
+  const used = new Set();
+  order.forEach((key) => {
+    let current = choice[key];
+    if (current !== "disable" && used.has(current)) {
+      const pool = key === "size"
+        ? ["disable"].concat(SCATTER_METRICS.map((metric) => metric.id))
+        : SCATTER_METRICS.map((metric) => metric.id);
+      current = pool.filter((id) => id === "disable" || !used.has(id))[0];
+      choice[key] = current;
+    }
+    if (choice[key] !== "disable") used.add(choice[key]);
+  });
+  paintScatterMenus();
+  renderScatterChart();
+}
+
+function renderScatterChart() {
+  const choice = state.scatterChoice;
+  const empty = $("scatter-empty");
+  let rows = attributeActivities().filter((activity) => (
+    scatterValue(activity, choice.x) != null && scatterValue(activity, choice.y) != null
+  ));
+  if (choice.size !== "disable") {
+    rows = rows.filter((activity) => scatterValue(activity, choice.size) != null);
+  }
+  if (!rows.length) {
+    if (empty) empty.hidden = false;
+    dropAnalysisChart("scatter");
+    setAnalysisZoomVisible($("scatter-chart"), false);
+    return;
+  }
+  if (empty) empty.hidden = true;
+  const types = analysisTypes(rows);
+  const sized = choice.size !== "disable";
+  const sizeValues = sized ? rows.map((activity) => scatterValue(activity, choice.size)) : [];
+  const sizeMin = sized ? Math.min.apply(null, sizeValues) : 0;
+  const sizeMax = sized ? Math.max.apply(null, sizeValues) : 0;
+  const radiusFor = (value) => {
+    if (!sized || sizeMin === sizeMax) return 6;
+    return 4 + (14 * (value - sizeMin)) / (sizeMax - sizeMin);
+  };
+  const datasets = types.map((type) => {
+    const points = rows.filter((activity) => (activity.type || "activity") === type).map((activity) => {
+      const point = {
+        x: scatterValue(activity, choice.x),
+        y: scatterValue(activity, choice.y),
+        activityId: activity.id,
+        activityDate: activity.date || "",
+        activityName: activityDisplayName(activity),
+      };
+      if (sized) {
+        point.r = radiusFor(scatterValue(activity, choice.size));
+        point.sizeValue = scatterValue(activity, choice.size);
+      }
+      return point;
+    });
+    const color = analysisTypeColor(type);
+    const dataset = {
+      label: formatType(type),
+      data: points,
+      backgroundColor: color,
+      borderColor: color,
+    };
+    if (!sized) dataset.pointRadius = 4;
+    return dataset;
+  });
+  const xMeta = metricMeta(choice.x);
+  const yMeta = metricMeta(choice.y);
+  const sizeMeta = sized ? metricMeta(choice.size) : null;
+  armScatterZoom(replaceAnalysisChart("scatter", $("scatter-chart"), {
+    type: sized ? "bubble" : "scatter",
+    data: { datasets },
+    options: {
+      animation: false,
+      maintainAspectRatio: true,
+      aspectRatio: 1,
+      onClick: openChartActivity,
+      onHover: pointActivityCursor,
+      plugins: {
+        legend: { position: "bottom" },
+        tooltip: {
+          callbacks: {
+            label(item) {
+              const raw = item.raw || {};
+              const lines = [];
+              if (raw.activityDate) lines.push(raw.activityDate);
+              lines.push(
+                item.dataset.label,
+                `${xMeta ? xMeta.label : "X"}: ${formatAnalysisTooltip(choice.x, item.parsed.x, "scatter")}`,
+                `${yMeta ? yMeta.label : "Y"}: ${formatAnalysisTooltip(choice.y, item.parsed.y, "scatter")}`,
+              );
+              if (sizeMeta && item.raw && item.raw.sizeValue != null) {
+                lines.push(`${sizeMeta.label}: ${formatAnalysisTooltip(choice.size, item.raw.sizeValue, "scatter")}`);
+              }
+              return lines;
+            },
+          },
+        },
+      },
+      scales: {
+        x: scatterAxis(choice.x, xMeta, false),
+        y: scatterAxis(choice.y, yMeta, choice.y === "pace"),
+      },
+    },
+  }));
+}
+
+const TEMP_MEASURES = {
+  pace: { label: "Pace", line: "2-month moving avg. pace", axis: "Pace (min/km)" },
+  hr: { label: "Heart rate", line: "2-month moving avg. heart rate", axis: "Heart rate (bpm)" },
+  maxhr: { label: "Max. heart rate", line: "2-month moving avg. max. heart rate", axis: "Heart rate (bpm)" },
+};
+
+function seriesY(value) {
+  if (value == null) return null;
+  if (typeof value === "object") return Number(value.y);
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function tempHeatColor(value, min, max) {
+  const span = max - min;
+  const t = !Number.isFinite(Number(value)) || !(span > 0)
+    ? 0.5
+    : Math.min(1, Math.max(0, (Number(value) - min) / span));
+  const stops = [
+    [0, [37, 99, 235]],
+    [0.35, [56, 189, 248]],
+    [0.65, [230, 200, 92]],
+    [1, [231, 111, 81]],
+  ];
+  let index = 0;
+  while (index < stops.length - 2 && t > stops[index + 1][0]) index += 1;
+  const from = stops[index];
+  const to = stops[index + 1];
+  const local = (t - from[0]) / Math.max(1e-9, to[0] - from[0]);
+  const rgb = from[1].map((channel, i) => Math.round(channel + (to[1][i] - channel) * local));
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
+const TEMP_SPLIT = {
+  distance: {
+    min: 1,
+    max: 200,
+    step: 1,
+    unit: "km",
+    defaultCuts: [15, 30, 45],
+    stateKey: "tempDistanceCuts",
+    sliderId: "temp-distance-slider",
+    trackId: "temp-distance-track",
+    handlesId: "temp-distance-handles",
+    valuesId: "temp-distance-values",
+    captionId: "temp-distance-caption",
+    read: (activity) => (activity.distance_m == null ? null : Number(activity.distance_m) / 1000),
+  },
+  ascent: {
+    min: 50,
+    max: 8000,
+    step: 50,
+    unit: "m",
+    defaultCuts: [1000, 2500, 4000],
+    stateKey: "tempAscentCuts",
+    sliderId: "temp-ascent-slider",
+    trackId: "temp-ascent-track",
+    handlesId: "temp-ascent-handles",
+    valuesId: "temp-ascent-values",
+    captionId: "temp-ascent-caption",
+    read: (activity) => (activity.ascent_m == null ? null : Number(activity.ascent_m)),
+  },
+};
+
+function tempMeasureId(selectId) {
+  const el = $(selectId);
+  const value = el ? el.value : "hr";
+  return TEMP_MEASURES[value] ? value : "hr";
+}
+
+function tempMeasureValue(activity, measure) {
+  if (!activity) return null;
+  if (measure === "pace") return paceFromSpeed(activity.avg_speed_mps);
+  if (measure === "hr") return activity.avg_hr == null ? null : Number(activity.avg_hr);
+  if (measure === "maxhr") {
+    const row = hrActivityMap()[activity.id];
+    return row && row.max_hr != null ? Number(row.max_hr) : null;
+  }
+  return null;
+}
+
+function tempMaxHrMissing(activities, measure) {
+  if (measure !== "maxhr") return false;
+  return !activities.some((activity) => tempMeasureValue(activity, "maxhr") != null);
+}
+
+function setTempNote(id, text) {
+  const note = $(id);
+  if (!note) return;
+  note.hidden = !text;
+  note.textContent = text || "";
+}
+
+function monthMeanSeries(activities, months, read) {
+  return months.map((month) => {
+    const end = monthLastDay(month);
+    const start = `${shiftYearMonth(month, -1)}-01`;
+    const values = [];
+    activities.forEach((activity) => {
+      if (!activity.date || activity.date < start || activity.date > end) return;
+      const value = read(activity);
+      if (value == null || !Number.isFinite(value)) return;
+      values.push(value);
+    });
+    return meanCount(values);
+  });
+}
+
+function tempMeasureTicks(measure) {
+  if (measure === "pace") {
+    return {
+      callback(value) {
+        return formatPace(Number(value));
+      },
+    };
+  }
+  return {
+    callback(value) {
+      return String(Math.round(Number(value)));
+    },
+  };
+}
+
+function renderTempTrendChart() {
+  const activities = attributeActivities();
+  const measure = tempMeasureId("temp-trend-measure");
+  const info = TEMP_MEASURES[measure];
+  const missingMax = tempMaxHrMissing(activities, measure);
+  setTempNote(
+    "temp-trend-note",
+    missingMax ? "Max. heart rate is available after Re-calculate in Heart Rate Analysis." : "",
+  );
+  const months = monthSequence(activities);
+  const temperature = monthMeanSeries(activities, months, (activity) => (
+    activity.avg_temp_c == null ? null : Number(activity.avg_temp_c)
+  ));
+  const performance = monthMeanSeries(activities, months, (activity) => tempMeasureValue(activity, measure));
+  const hasPoint = temperature.some((value) => value != null) || performance.some((value) => value != null);
+  const empty = $("temp-trend-empty");
+  const zoom = $("temp-trend-zoom");
+  const box = $("temp-trend-box");
+  const legend = $("temp-trend-legend");
+  if (!hasPoint) {
+    if (empty) empty.hidden = false;
+    if (zoom) zoom.hidden = true;
+    if (box) box.hidden = true;
+    if (legend) legend.hidden = true;
+    dropAnalysisChart("tempTrend");
+    return;
+  }
+  if (empty) empty.hidden = true;
+  if (zoom) zoom.hidden = false;
+  if (box) box.hidden = false;
+  if (legend) {
+    legend.hidden = false;
+    legend.replaceChildren();
+    [
+      ["heat", "2-month moving avg. temperature"],
+      ["metric", info.line],
+    ].forEach((item) => {
+      const row = document.createElement("span");
+      const swatch = document.createElement("i");
+      swatch.className = `temp-trend-swatch ${item[0]}`;
+      row.append(swatch, document.createTextNode(item[1]));
+      legend.append(row);
+    });
+  }
+  const tempValues = temperature.map(seriesY);
+  const finiteTemps = tempValues.filter((value) => Number.isFinite(value));
+  const tempMin = finiteTemps.length ? Math.min.apply(null, finiteTemps) : 0;
+  const tempMax = finiteTemps.length ? Math.max.apply(null, finiteTemps) : 1;
+  const tempColors = tempValues.map((value) => tempHeatColor(value, tempMin, tempMax));
+  const line = (label, values, color, axis, extras) => Object.assign({
+    label,
+    data: periodPoints(values),
+    yAxisID: axis,
+    borderColor: color,
+    backgroundColor: color,
+    tension: 0.2,
+    spanGaps: false,
+    pointRadius: 3,
+  }, extras || {});
+  const chart = replaceAnalysisChart("tempTrend", $("temp-trend-chart"), {
+    type: "line",
+    data: {
+      datasets: [
+        line("2-month moving avg. temperature", temperature, "#38bdf8", "y", {
+          pointBackgroundColor: tempColors,
+          pointBorderColor: tempColors,
+          segment: {
+            borderColor(ctx) {
+              const y0 = ctx.p0 && ctx.p0.parsed ? ctx.p0.parsed.y : null;
+              const y1 = ctx.p1 && ctx.p1.parsed ? ctx.p1.parsed.y : null;
+              const y = Number.isFinite(y0) && Number.isFinite(y1)
+                ? (y0 + y1) / 2
+                : (Number.isFinite(y0) ? y0 : y1);
+              return tempHeatColor(y, tempMin, tempMax);
+            },
+          },
+        }),
+        line(info.line, performance, "#1c1915", "y1"),
+      ],
+    },
+    options: {
+      animation: false,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title(items) {
+              return periodTickTitle(months, items);
+            },
+            label(item) {
+              const metric = item.dataset.yAxisID === "y" ? "temp" : (measure === "pace" ? "pace" : "hr");
+              return tooltipWithCount(item, `${item.dataset.label}: ${formatAnalysisTooltip(metric, item.parsed.y)}`);
+            },
+          },
+        },
+      },
+      scales: {
+        x: periodScale(months),
+        y: {
+          position: "left",
+          title: { display: true, text: "Temperature (°C)" },
+        },
+        y1: {
+          position: "right",
+          reverse: measure === "pace",
+          grid: { drawOnChartArea: false },
+          title: { display: true, text: info.axis },
+          ticks: tempMeasureTicks(measure),
+        },
+      },
+    },
+  });
+  armAnalysisZoom(chart, true);
+}
+
+function clampTempBucketSize(value) {
+  const text = String(value == null ? "" : value).trim();
+  if (!text) return 4;
+  const number = Number(text);
+  if (!Number.isFinite(number)) return 4;
+  const stepped = Math.round(number * 2) / 2;
+  return Math.min(50, Math.max(0.5, stepped));
+}
+
+function readTempBucketSize() {
+  const input = $("temp-bucket-size");
+  const size = clampTempBucketSize(input ? input.value : 4);
+  if (input && document.activeElement !== input && input.value !== String(size)) input.value = String(size);
+  return size;
+}
+
+function quantizeDown(value, size) {
+  const quot = value / size;
+  const nearest = Math.round(quot);
+  if (Math.abs(quot - nearest) < 1e-6) return nearest * size;
+  return Math.floor(quot) * size;
+}
+
+function quantizeUp(value, size) {
+  const quot = value / size;
+  const nearest = Math.round(quot);
+  if (Math.abs(quot - nearest) < 1e-6) return nearest * size;
+  return Math.ceil(quot) * size;
+}
+
+function formatTempBound(value) {
+  const rounded = Math.round(value * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.05) return String(Math.round(rounded));
+  return rounded.toFixed(1);
+}
+
+function buildTempBuckets(temps, size) {
+  if (!temps.length) return [];
+  let low = Infinity;
+  let high = -Infinity;
+  temps.forEach((value) => {
+    if (value < low) low = value;
+    if (value > high) high = value;
+  });
+  const start = quantizeDown(low, size);
+  let end = quantizeUp(high, size);
+  if (end <= start) end = start + size;
+  const count = Math.max(1, Math.round((end - start) / size));
+  const buckets = [];
+  for (let i = 0; i < count; i += 1) {
+    const lo = start + i * size;
+    const hi = lo + size;
+    buckets.push({
+      lo,
+      hi,
+      label: `${formatTempBound(lo)}–${formatTempBound(hi)}°C`,
+    });
+  }
+  return buckets;
+}
+
+function tempBucketIndex(temp, buckets) {
+  if (!buckets.length) return -1;
+  const size = buckets[0].hi - buckets[0].lo;
+  if (!size) return 0;
+  const quot = (temp - buckets[0].lo) / size;
+  const nearest = Math.round(quot);
+  let index = Math.abs(quot - nearest) < 1e-6 ? nearest : Math.floor(quot);
+  if (index >= buckets.length) index = buckets.length - 1;
+  if (index < 0) index = 0;
+  return index;
+}
+
+function tempSplitCuts(kind) {
+  const spec = TEMP_SPLIT[kind];
+  const cuts = state[spec.stateKey];
+  return Array.isArray(cuts) ? cuts.slice() : [];
+}
+
+function formatSplitCut(value) {
+  return String(Math.round(value));
+}
+
+function tempSplitLabels(cuts, unit) {
+  const labels = [`<${formatSplitCut(cuts[0])} ${unit}`];
+  for (let i = 0; i < cuts.length - 1; i += 1) {
+    labels.push(`${formatSplitCut(cuts[i])}–${formatSplitCut(cuts[i + 1])} ${unit}`);
+  }
+  labels.push(`>${formatSplitCut(cuts[cuts.length - 1])} ${unit}`);
+  return labels;
+}
+
+function tempSplitIndex(value, cuts) {
+  for (let i = 0; i < cuts.length; i += 1) {
+    if (value < cuts[i]) return i;
+  }
+  return cuts.length;
+}
+
+function tempSplitRange(kind) {
+  const spec = TEMP_SPLIT[kind];
+  let min = Infinity;
+  let max = -Infinity;
+  attributeActivities().forEach((activity) => {
+    const value = spec.read(activity);
+    if (value == null || !Number.isFinite(value)) return;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  });
+  if (!Number.isFinite(min)) return { min: spec.min, max: spec.max };
+  min = Math.floor(min / spec.step) * spec.step;
+  max = Math.ceil(max / spec.step) * spec.step;
+  min = Math.max(spec.min, min);
+  max = Math.min(spec.max, max);
+  if (max <= min) max = Math.min(spec.max, min + spec.step * 20);
+  return { min, max };
+}
+
+function fitTempCuts(kind, range) {
+  const spec = TEMP_SPLIT[kind];
+  const current = tempSplitCuts(kind);
+  const cuts = (current.length === 3 ? current : spec.defaultCuts).slice();
+  cuts[0] = Math.max(range.min + spec.step, Math.min(range.max - spec.step * 3, cuts[0]));
+  cuts[1] = Math.max(cuts[0] + spec.step, Math.min(range.max - spec.step * 2, cuts[1]));
+  cuts[2] = Math.max(cuts[1] + spec.step, Math.min(range.max - spec.step, cuts[2]));
+  state[spec.stateKey] = cuts;
+  return cuts;
+}
+
+function tempSplitPct(value, range) {
+  const span = range.max - range.min;
+  if (!span) return 0;
+  return ((value - range.min) / span) * 100;
+}
+
+function ensureTempSplit(kind) {
+  const spec = TEMP_SPLIT[kind];
+  const track = $(spec.trackId);
+  const handles = $(spec.handlesId);
+  if (!track || !handles) return;
+  if (track.childElementCount === 4 && handles.childElementCount === 3) return;
+  track.replaceChildren();
+  for (let i = 0; i < 4; i += 1) {
+    const seg = document.createElement("div");
+    seg.className = "zone-seg";
+    seg.dataset.index = String(i);
+    seg.style.background = tempSplitColor(i);
+    track.append(seg);
+  }
+  handles.replaceChildren();
+  for (let i = 0; i < 3; i += 1) {
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "zone-handle";
+    handle.dataset.index = String(i);
+    handle.setAttribute("role", "slider");
+    handle.setAttribute("aria-label", `${kind === "distance" ? "Distance" : "Ascent"} bucket edge ${i + 1}`);
+    handle.addEventListener("pointerdown", (event) => startTempSplitDrag(event, kind, i), { passive: false });
+    handle.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const cuts = tempSplitCuts(kind);
+      const delta = event.key === "ArrowRight" ? spec.step : -spec.step;
+      moveTempSplit(kind, i, cuts[i] + delta);
+      renderTempBucketChart();
+    });
+    handles.append(handle);
+  }
+}
+
+function paintTempSplit(kind) {
+  const spec = TEMP_SPLIT[kind];
+  const slider = $(spec.sliderId);
+  const track = $(spec.trackId);
+  const handles = $(spec.handlesId);
+  const caption = $(spec.captionId);
+  const range = tempSplitRange(kind);
+  const cuts = fitTempCuts(kind, range);
+  if (!slider || !track || !handles || !caption || cuts.length !== 3) return;
+  ensureTempSplit(kind);
+  const edges = [range.min].concat(cuts, [range.max]);
+  for (let i = 0; i < 4; i += 1) {
+    const seg = track.querySelector(`[data-index="${i}"]`);
+    if (!seg) continue;
+    seg.style.background = tempSplitColor(i);
+    const left = tempSplitPct(edges[i], range);
+    const right = tempSplitPct(edges[i + 1], range);
+    seg.style.left = `${left}%`;
+    seg.style.width = `${Math.max(0, right - left)}%`;
+  }
+  handles.querySelectorAll(".zone-handle").forEach((handle, index) => {
+    const min = index === 0 ? range.min + spec.step : cuts[index - 1] + spec.step;
+    const max = index === 2 ? range.max - spec.step : cuts[index + 1] - spec.step;
+    handle.style.left = `${tempSplitPct(cuts[index], range)}%`;
+    handle.style.zIndex = String(index + 1);
+    handle.setAttribute("aria-valuemin", String(min));
+    handle.setAttribute("aria-valuemax", String(max));
+    handle.setAttribute("aria-valuenow", String(cuts[index]));
+    handle.setAttribute("aria-valuetext", `${formatSplitCut(cuts[index])} ${spec.unit}`);
+  });
+  const valueBox = $(spec.valuesId);
+  if (valueBox) {
+    if (valueBox.childElementCount !== cuts.length) {
+      valueBox.replaceChildren();
+      cuts.forEach(() => {
+        const label = document.createElement("span");
+        label.className = "zone-value";
+        valueBox.append(label);
+      });
+    }
+    valueBox.querySelectorAll(".zone-value").forEach((label, index) => {
+      label.textContent = formatSplitCut(cuts[index]);
+      label.style.left = `${tempSplitPct(cuts[index], range)}%`;
+    });
+  }
+  const labels = tempSplitLabels(cuts, spec.unit);
+  caption.replaceChildren();
+  labels.forEach((text, index) => {
+    const span = document.createElement("span");
+    span.style.color = tempSplitColor(index);
+    span.textContent = text;
+    caption.append(span);
+  });
+}
+
+function moveTempSplit(kind, index, value) {
+  const spec = TEMP_SPLIT[kind];
+  const range = tempSplitRange(kind);
+  const cuts = fitTempCuts(kind, range);
+  if (cuts.length !== 3) return;
+  const min = index === 0 ? range.min + spec.step : cuts[index - 1] + spec.step;
+  const max = index === 2 ? range.max - spec.step : cuts[index + 1] - spec.step;
+  const snapped = Math.round(Number(value) / spec.step) * spec.step;
+  cuts[index] = Math.max(min, Math.min(max, snapped));
+  state[spec.stateKey] = cuts;
+  paintTempSplit(kind);
+}
+
+function startTempSplitDrag(event, kind, index) {
+  const spec = TEMP_SPLIT[kind];
+  bindSliderPointerDrag(event, (ev) => {
+    const track = $(spec.trackId);
+    if (!track) return;
+    const range = tempSplitRange(kind);
+    const rect = track.getBoundingClientRect();
+    const ratio = rect.width ? (ev.clientX - rect.left) / rect.width : 0;
+    const clamped = Math.min(1, Math.max(0, ratio));
+    moveTempSplit(kind, index, range.min + clamped * (range.max - range.min));
+  }, () => {
+    renderTempBucketChart();
+  });
+}
+
+function syncTempSplitVisibility() {
+  const mode = $("temp-breakdown") ? $("temp-breakdown").value : "off";
+  ["distance", "ascent"].forEach((kind) => {
+    const spec = TEMP_SPLIT[kind];
+    const show = mode === kind;
+    const slider = $(spec.sliderId);
+    const caption = $(spec.captionId);
+    if (slider) slider.hidden = !show;
+    if (caption) caption.hidden = !show;
+    if (show) paintTempSplit(kind);
+  });
+}
+
+function renderTempBucketChart() {
+  const activities = attributeActivities();
+  const measure = tempMeasureId("temp-bucket-measure");
+  const info = TEMP_MEASURES[measure];
+  const blurb = $("temp-bucket-blurb");
+  if (blurb && info) {
+    blurb.textContent = `The charts show the average value of ${info.label.toLowerCase()} within that temperature range.`;
+  }
+  const mode = $("temp-breakdown") ? $("temp-breakdown").value : "off";
+  const breakdown = mode === "distance" || mode === "ascent" ? mode : "off";
+  syncTempSplitVisibility();
+  const missingMax = tempMaxHrMissing(activities, measure);
+  setTempNote(
+    "temp-bucket-note",
+    missingMax ? "Max. heart rate is available after Re-calculate in Heart Rate Analysis." : "",
+  );
+  const size = readTempBucketSize();
+  const temps = [];
+  activities.forEach((activity) => {
+    if (activity.avg_temp_c == null || !Number.isFinite(Number(activity.avg_temp_c))) return;
+    temps.push(Number(activity.avg_temp_c));
+  });
+  const buckets = buildTempBuckets(temps, size);
+  const empty = $("temp-bucket-empty");
+  const zoom = $("temp-bucket-zoom");
+  const box = $("temp-bucket-box");
+  if (!buckets.length) {
+    if (empty) empty.hidden = false;
+    if (zoom) zoom.hidden = true;
+    if (box) box.hidden = true;
+    dropAnalysisChart("tempBuckets");
+    return;
+  }
+  if (empty) empty.hidden = true;
+  if (zoom) zoom.hidden = false;
+  if (box) box.hidden = false;
+  const spec = breakdown === "off" ? null : TEMP_SPLIT[breakdown];
+  const cuts = spec ? tempSplitCuts(breakdown) : [];
+  const labels = spec ? tempSplitLabels(cuts, spec.unit) : [info.label];
+  const groups = labels.map(() => buckets.map(() => []));
+  activities.forEach((activity) => {
+    if (activity.avg_temp_c == null || !Number.isFinite(Number(activity.avg_temp_c))) return;
+    const value = tempMeasureValue(activity, measure);
+    if (value == null || !Number.isFinite(value)) return;
+    const index = tempBucketIndex(Number(activity.avg_temp_c), buckets);
+    if (index < 0) return;
+    let group = 0;
+    if (spec) {
+      const splitValue = spec.read(activity);
+      if (splitValue == null || !Number.isFinite(splitValue)) return;
+      group = tempSplitIndex(splitValue, cuts);
+    }
+    groups[group][index].push(value);
+  });
+  const chart = replaceAnalysisChart("tempBuckets", $("temp-bucket-chart"), {
+    type: "line",
+    data: {
+      datasets: labels.map((label, index) => ({
+        label,
+        data: periodPoints(groups[index].map((values) => meanCount(values))),
+        borderColor: spec ? tempSplitColor(index) : activityColor(),
+        backgroundColor: spec ? tempSplitColor(index) : activityColor(),
+        tension: 0.2,
+        spanGaps: false,
+        pointRadius: 3,
+      })),
+    },
+    options: {
+      animation: false,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "bottom" },
+        tooltip: {
+          callbacks: {
+            title(items) {
+              return periodTickTitle(buckets.map((bucket) => bucket.label), items);
+            },
+            label(item) {
+              const metric = measure === "pace" ? "pace" : "hr";
+              return tooltipWithCount(item, `${item.dataset.label}: ${formatAnalysisTooltip(metric, item.parsed.y)}`);
+            },
+          },
+        },
+      },
+      scales: {
+        x: tempBucketScale(buckets.map((bucket) => bucket.label)),
+        y: {
+          reverse: measure === "pace",
+          title: { display: true, text: info.axis },
+          ticks: tempMeasureTicks(measure),
+        },
+      },
+    },
+  });
+  armAnalysisZoom(chart, true);
+}
+
+function tempBucketScale(labels) {
+  const scale = periodScale(labels);
+  scale.ticks.autoSkip = false;
+  scale.ticks.source = "data";
+  scale.ticks.stepSize = 1;
+  scale.ticks.maxRotation = 0;
+  scale.ticks.minRotation = 0;
+  delete scale.ticks.maxTicksLimit;
+  scale.afterBuildTicks = (axis) => {
+    const view = axis.chart && axis.chart.$viewX;
+    const lo = view && Number.isFinite(view.min) ? view.min : axis.min;
+    const hi = view && Number.isFinite(view.max) ? view.max : axis.max;
+    axis.ticks = [];
+    labels.forEach((label, index) => {
+      if (label == null) return;
+      if (index + 0.5 <= lo || index - 0.5 >= hi) return;
+      axis.ticks.push({ value: index });
+    });
+  };
+  return scale;
+}
+
+function renderAnalysis() {
+  if (!$("view-analysis")) return;
+  const metric = $("summary-metric") ? $("summary-metric").value : "distance";
+  if ($("summary-agg")) {
+    const force = metric === "pace" || metric === "hr";
+    $("summary-agg").disabled = force;
+    if (force) $("summary-agg").value = "average";
+  }
+  renderSummaryChart();
+  renderHeartCharts();
+  renderTempTrendChart();
+  renderTempBucketChart();
+  renderScatterChart();
+}
+
+function bindAnalysis() {
+  ["summary-unit", "summary-metric", "summary-agg", "summary-style"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      const selected = $("summary-metric") ? $("summary-metric").value : "distance";
+      if ($("summary-agg") && (selected === "pace" || selected === "hr")) {
+        $("summary-agg").disabled = true;
+        $("summary-agg").value = "average";
+      } else if ($("summary-agg")) {
+        $("summary-agg").disabled = false;
+      }
+      if (state.view === "analysis") renderSummaryChart();
+    });
+  });
+  ["heart-unit", "heart-mode"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      if (state.view === "analysis") renderHeartCharts();
+    });
+  });
+  if ($("temp-trend-measure")) {
+    $("temp-trend-measure").addEventListener("change", () => {
+      if (state.view === "analysis") renderTempTrendChart();
+    });
+  }
+  ["temp-bucket-measure", "temp-breakdown"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      if (state.view === "analysis") renderTempBucketChart();
+    });
+  });
+  if ($("temp-bucket-size")) {
+    $("temp-bucket-size").addEventListener("change", () => {
+      const input = $("temp-bucket-size");
+      input.value = String(clampTempBucketSize(input.value));
+      if (state.view === "analysis") renderTempBucketChart();
+    });
+  }
+  const applyBand = (value) => {
+    setMaBandPercent(value);
+    if (state.view === "analysis") renderMaChart(attributeActivities());
+  };
+  if ($("heart-band")) {
+    $("heart-band").addEventListener("input", () => applyBand($("heart-band").value));
+  }
+  if ($("heart-band-input")) {
+    $("heart-band-input").addEventListener("change", () => applyBand($("heart-band-input").value));
+  }
+  setMaBandPercent(state.maBandPct);
+  ["scatter-x", "scatter-y", "scatter-size"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => chooseScatter(id.replace("scatter-", ""), el.value));
+  });
+  paintScatterMenus();
+  if ($("hr-max-input")) $("hr-max-input").addEventListener("input", onHrMaxInput);
+  if ($("hr-zone-reset")) $("hr-zone-reset").addEventListener("click", resetHrZones);
+  if ($("hr-zone-apply")) $("hr-zone-apply").addEventListener("click", applyHrZones);
+  if ($("hr-zone-recalc")) $("hr-zone-recalc").addEventListener("click", recalculateHr);
+  window.addEventListener("beforeunload", (event) => {
+    if (!state.hrJob) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
+}
+
+
+function bindViewLink(id, name) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    showView(name);
+  });
+}
+
 function bindEvents() {
-  $("nav-activity").addEventListener("click", () => showView("activity"));
-  $("nav-segment").addEventListener("click", () => showView("segment"));
-  $("nav-admin").addEventListener("click", () => showView("admin"));
+  bindViewLink("nav-activity", "activity");
+  bindViewLink("nav-segment", "segment");
+  bindViewLink("nav-analysis", "analysis");
+  bindViewLink("nav-admin", "admin");
+  window.addEventListener("popstate", () => {
+    const name = history.state && history.state.view
+      ? history.state.view
+      : viewFromPath(window.location.pathname);
+    showView(name, { fromPop: true });
+  });
+  bindAnalysis();
   if ($("btn-logout")) {
     $("btn-logout").addEventListener("click", async () => {
       if (!state.authenticated) {
-        window.location.href = "./?signin=1";
+        window.location.href = `${homeUrl()}?signin=1`;
         return;
       }
       await fetch("/api/logout", { method: "POST", credentials: "same-origin" });
-      window.location.href = "./";
+      window.location.href = homeUrl();
     });
   }
   if ($("menu-toggle")) {
@@ -3474,6 +6513,7 @@ function bindEvents() {
     });
   }
   if ($("settings-form")) $("settings-form").addEventListener("submit", saveSettings);
+  if ($("type-map-save")) $("type-map-save").addEventListener("click", saveTypeMap);
   if ($("key-create-form")) $("key-create-form").addEventListener("submit", createKey);
   if ($("btn-export")) $("btn-export").addEventListener("click", exportConfig);
   if ($("import-file")) $("import-file").addEventListener("change", importConfig);
@@ -3727,7 +6767,7 @@ function bindEvents() {
 async function boot() {
   const me = await fetch("/api/me", { credentials: "same-origin" });
   if (!me.ok) {
-    window.location.href = "./";
+    window.location.href = homeUrl();
     return;
   }
   const payload = await me.json();
@@ -3735,6 +6775,7 @@ async function boot() {
   state.authenticated = Boolean(payload.authenticated);
   state.publicRead = Boolean(payload.public_read);
   applyRoleUi();
+  showView(viewFromPath(window.location.pathname), { replace: true });
   constrainDateInputs();
   bindEvents();
   await loadCatalog();

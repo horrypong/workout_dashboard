@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Training dashboard</title>
-  <script>window.WD_BASE = "__WD_BASE__";</script>
+  <script>window.WD_BASE = "__WD_BASE__"; window.WD_VIEW = "__WD_VIEW__";</script>
   <link rel="stylesheet" href="__WD_BASE__/assets/vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="__WD_BASE__/assets/style.css?v=20261128a">
+  <link rel="stylesheet" href="__WD_BASE__/assets/style.css?v=20261130g">
 </head>
 <body>
   <header>
@@ -22,10 +22,11 @@
     <nav id="main-nav">
       <span class="nav-with-help">
         <a id="nav-help" class="nav-help" href="__WD_BASE__/help.php?section=activity" target="_blank" rel="noopener noreferrer" aria-label="Help" title="Help">?</a>
-        <button id="nav-activity" class="nav active" type="button">Activity</button>
+        <a id="nav-activity" class="nav active" href="__WD_BASE__/">Activity</a>
       </span>
-      <button id="nav-segment" class="nav" type="button">Segment</button>
-      <button id="nav-admin" class="nav" type="button" hidden>Admin</button>
+      <a id="nav-segment" class="nav" href="__WD_BASE__/segment">Segment</a>
+      <a id="nav-analysis" class="nav" href="__WD_BASE__/analysis">Analysis</a>
+      <a id="nav-admin" class="nav" href="__WD_BASE__/admin" hidden>Admin</a>
       <button id="btn-logout" class="nav text-button" type="button">Log out</button>
     </nav>
   </header>
@@ -74,9 +75,9 @@
           <div class="range-head">
             <span>Duration</span>
             <span class="range-vals" id="dur-readout">
-              <input id="dur-lo-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM:SS" aria-label="Duration minimum value">
+              <input id="dur-lo-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM" aria-label="Duration minimum value">
               <span class="range-sep">–</span>
-              <input id="dur-hi-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM:SS" aria-label="Duration maximum value">
+              <input id="dur-hi-input" class="range-num range-dur" type="text" inputmode="numeric" placeholder="HH:MM" aria-label="Duration maximum value">
             </span>
           </div>
           <div class="dual" id="dur-dual">
@@ -278,11 +279,8 @@
                 <span id="window-label">200 m</span>
               </label>
             </div>
+            <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
             <div class="chart-box">
-              <div class="chart-zoom" role="group" aria-label="Chart zoom">
-                <button id="chart-zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
-                <button id="chart-zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
-              </div>
               <canvas id="chart"></canvas>
             </div>
             <div id="benchmark-summary" class="benchmark" hidden></div>
@@ -331,12 +329,183 @@
         </div>
       </section>
     </section>
+
+    <section id="view-analysis" class="stage analysis-stage" hidden>
+      <nav class="analysis-jump" aria-label="Analysis sections">
+        <a href="#analysis-summary">Activity Summary</a>
+        <a href="#analysis-heart">Heart Rate Analysis</a>
+        <a href="#analysis-temperature">Temperature Analysis</a>
+        <a href="#analysis-scatter">Scatter chart</a>
+      </nav>
+      <section id="analysis-summary" class="analysis-block">
+        <h2>Activity Summary</h2>
+        <div class="analysis-controls">
+          <label>Time unit
+            <select id="summary-unit">
+              <option value="year" selected>Year</option>
+              <option value="month">Month</option>
+            </select>
+          </label>
+          <label>Metric
+            <select id="summary-metric">
+              <option value="distance" selected>Distance</option>
+              <option value="duration">Duration</option>
+              <option value="ascent">Ascent</option>
+              <option value="descent">Descent</option>
+              <option value="pace">Pace</option>
+              <option value="hr">Heart rate</option>
+            </select>
+          </label>
+          <label>Calculation
+            <select id="summary-agg">
+              <option value="total" selected>Total</option>
+              <option value="average">Average</option>
+            </select>
+          </label>
+          <label>Chart
+            <select id="summary-style">
+              <option value="line" selected>Line</option>
+              <option value="bar">Bar</option>
+            </select>
+          </label>
+        </div>
+        <p id="summary-empty" class="hint" hidden>No activities match the filters.</p>
+        <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div class="chart-box analysis-chart">
+          <canvas id="summary-chart"></canvas>
+        </div>
+      </section>
+      <section id="analysis-heart" class="analysis-block">
+        <h2>Heart Rate Analysis</h2>
+        <div class="analysis-controls">
+          <label>Time unit
+            <select id="heart-unit">
+              <option value="year" selected>Year</option>
+              <option value="month">Month</option>
+            </select>
+          </label>
+          <label>Zone time
+            <select id="heart-mode">
+              <option value="duration" selected>Duration</option>
+              <option value="percent">% of duration</option>
+            </select>
+          </label>
+        </div>
+        <p id="analysis-heart-note" class="hint" hidden></p>
+        <div id="analysis-heart-progress" class="hr-progress" hidden>
+          <div class="progress-track"><div class="progress-fill" data-hr-progress></div></div>
+          <p class="hint" data-hr-progress-label></p>
+        </div>
+        <h3 id="heart-zone-heading" class="admin-subhead">Duration of activity breakdown by heart rate zone</h3>
+        <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div class="chart-box analysis-chart">
+          <canvas id="heart-zone-chart"></canvas>
+        </div>
+        <h3 id="heart-line-heading" class="admin-subhead">Minimum, average, and maximum heart rate</h3>
+        <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div class="chart-box analysis-chart">
+          <canvas id="heart-line-chart"></canvas>
+        </div>
+        <h3 class="admin-subhead">Distribution of activity heart rate</h3>
+        <p class="hint">The line is the two-month moving average heart rate of activities drawn on the last day of each month. Each dot is an activity on its date, at its heart rate. They are compared with the average heart rate in respective month. If it falls outside of the % of average heart rate (defined below), it will be marked with a filled circle. If within the threshold, it will be marked with a hollow triangle.</p>
+        <div class="analysis-controls">
+          <label>Within
+            <input id="heart-band" type="range" min="5" max="50" step="1" value="5" aria-label="Percent of average heart rate">
+          </label>
+          <label>% of average
+            <input id="heart-band-input" type="number" min="5" max="50" step="1" value="5" aria-label="Percent of average heart rate">
+          </label>
+        </div>
+        <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div class="chart-box analysis-chart">
+          <canvas id="heart-ma-chart"></canvas>
+        </div>
+      </section>
+      <section id="analysis-temperature" class="analysis-block">
+        <h2>Temperature Analysis</h2>
+        <h3 class="admin-subhead">Temperature and performance metric</h3>
+        <div class="analysis-controls">
+          <label>Metric
+            <select id="temp-trend-measure">
+              <option value="pace">Pace</option>
+              <option value="hr" selected>Heart rate</option>
+              <option value="maxhr">Max. heart rate</option>
+            </select>
+          </label>
+        </div>
+        <p id="temp-trend-note" class="hint" hidden></p>
+        <p id="temp-trend-empty" class="hint" hidden>No activities have a temperature or the selected metric.</p>
+        <p id="temp-trend-zoom" class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div id="temp-trend-box" class="chart-box analysis-chart">
+          <canvas id="temp-trend-chart"></canvas>
+        </div>
+        <p id="temp-trend-legend" class="temp-trend-legend" hidden></p>
+        <h3 class="admin-subhead">Temperature analysis</h3>
+        <p id="temp-bucket-blurb" class="hint">The charts show the average value of heart rate within that temperature range.</p>
+        <div class="analysis-controls">
+          <label>Metric
+            <select id="temp-bucket-measure">
+              <option value="pace">Pace</option>
+              <option value="hr" selected>Heart rate</option>
+              <option value="maxhr">Max. heart rate</option>
+            </select>
+          </label>
+          <label>Breakdown by
+            <select id="temp-breakdown">
+              <option value="distance" selected>Distance</option>
+              <option value="ascent">Ascent</option>
+              <option value="off">Disable</option>
+            </select>
+          </label>
+          <label>Bucket size (°C)
+            <input id="temp-bucket-size" type="number" min="0.5" max="50" step="0.5" value="4" inputmode="decimal" aria-label="Temperature bucket size in degrees Celsius">
+          </label>
+        </div>
+        <div id="temp-distance-slider" class="zone-slider" hidden>
+          <div id="temp-distance-values" class="zone-values"></div>
+          <div id="temp-distance-track" class="zone-track"></div>
+          <div id="temp-distance-handles" class="zone-handles"></div>
+        </div>
+        <p id="temp-distance-caption" class="zone-caption" hidden></p>
+        <div id="temp-ascent-slider" class="zone-slider" hidden>
+          <div id="temp-ascent-values" class="zone-values"></div>
+          <div id="temp-ascent-track" class="zone-track"></div>
+          <div id="temp-ascent-handles" class="zone-handles"></div>
+        </div>
+        <p id="temp-ascent-caption" class="zone-caption" hidden></p>
+        <p id="temp-bucket-note" class="hint" hidden></p>
+        <p id="temp-bucket-empty" class="hint" hidden>No activities have a temperature.</p>
+        <p id="temp-bucket-zoom" class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div id="temp-bucket-box" class="chart-box analysis-chart">
+          <canvas id="temp-bucket-chart"></canvas>
+        </div>
+      </section>
+      <section id="analysis-scatter" class="analysis-block">
+        <h2>Scatter chart</h2>
+        <div class="analysis-controls">
+          <label>X-axis
+            <select id="scatter-x"></select>
+          </label>
+          <label>Y-axis
+            <select id="scatter-y"></select>
+          </label>
+          <label>Dot size
+            <select id="scatter-size"></select>
+          </label>
+        </div>
+        <p id="scatter-empty" class="hint" hidden>No activities have both chosen values.</p>
+        <p class="hint chart-zoom-note">Scroll or pinch over the chart to zoom in or out.</p>
+        <div class="chart-box analysis-chart analysis-scatter">
+          <canvas id="scatter-chart"></canvas>
+        </div>
+      </section>
+    </section>
   </div>
 
   <div id="view-admin" class="admin" hidden>
     <section class="admin-card">
       <h2>Activity data</h2>
-      <p class="hint">Convert workouts with the local Python converter, then upload the pack into <code>storage/</code> via sFTP (<code>catalog.json.gz</code>, <code>grid/</code>, <code>act/</code>, <code>meta.json</code>). Settings, keys, and segments are managed here and are not overwritten by activity uploads.</p>
+      <p class="hint">Convert workouts with the local Python converter, then upload the pack into <code>storage/</code> via sFTP (<code>catalog.json.gz</code>, <code>grid/</code>, <code>act/</code>, <code>meta.json</code>). Settings, keys, segments, and heart-rate metrics are managed here and are not overwritten by activity uploads.</p>
       <div id="admin-data-status" class="counts"></div>
       <p id="admin-instructions" class="hint"></p>
     </section>
@@ -447,6 +616,37 @@
       <h3 class="admin-subhead">Pack processing (read-only)</h3>
       <div id="pack-processing" class="counts"></div>
     </section>
+    <section class="admin-card" id="hr-zone-card">
+      <h2>Heart rate zones</h2>
+      <label>Maximum heart rate
+        <input id="hr-max-input" type="number" min="100" max="230" step="1" inputmode="numeric" aria-label="Maximum heart rate">
+      </label>
+      <div id="hr-zone-slider" class="zone-slider" hidden>
+        <div id="hr-zone-values" class="zone-values"></div>
+        <div id="hr-zone-track" class="zone-track"></div>
+        <div id="hr-zone-handles" class="zone-handles"></div>
+      </div>
+      <p id="hr-zone-caption" class="zone-caption"></p>
+      <div class="admin-actions">
+        <button id="hr-zone-reset" type="button">Reset to default</button>
+        <button id="hr-zone-apply" type="button">Apply</button>
+        <button id="hr-zone-recalc" type="button">Re-calculate</button>
+      </div>
+      <div id="hr-zone-progress" class="hr-progress" hidden>
+        <div class="progress-track"><div class="progress-fill" data-hr-progress></div></div>
+        <p class="hint" data-hr-progress-label></p>
+      </div>
+      <p id="hr-zone-note" class="hint" hidden></p>
+    </section>
+    <section class="admin-card" id="type-map-card">
+      <h2>Activity type mapping</h2>
+      <p class="hint">Each row is an activity type from the uploaded data. Enter the name this dashboard should use. When two raw types share a name, such as Running and Track And Field both set to Running, filters and charts show only Running.</p>
+      <div id="type-map-table"></div>
+      <div class="admin-actions">
+        <button id="type-map-save" type="button">Save mapping</button>
+      </div>
+      <p id="type-map-note" class="hint" hidden></p>
+    </section>
     <section class="admin-card">
       <h2>Access keys</h2>
       <form id="key-create-form" class="key-form">
@@ -465,7 +665,7 @@
     </section>
     <section class="admin-card">
       <h2>Export / import</h2>
-      <p class="hint">Exports settings, keys, and saved segments only — not activity data.</p>
+      <p class="hint">Exports settings (including heart-rate zones), keys, and saved segments. It does not include activity data or calculated heart-rate metrics.</p>
       <div class="admin-actions">
         <button id="btn-export" type="button">Export config</button>
         <label class="upload">Import config JSON
@@ -478,7 +678,7 @@
 
   <script src="__WD_BASE__/assets/vendor/leaflet/leaflet.js"></script>
   <script src="__WD_BASE__/assets/vendor/chart.umd.min.js"></script>
-  <script src="__WD_BASE__/assets/app.js?v=20261128c"></script>
+  <script src="__WD_BASE__/assets/app.js?v=20261130h"></script>
 </body>
 </html>
 
