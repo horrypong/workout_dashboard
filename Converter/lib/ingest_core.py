@@ -24,7 +24,7 @@ from .geo import (
     semicircles_to_deg,
 )
 
-HK = ZoneInfo("Asia/Hong_Kong")
+DEFAULT_LOCAL_TZ = "Asia/Hong_Kong"
 STEM_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{2})\.(\d{2})\.(\d{2})")
 TYPE_SUFFIX = re.compile(r"\.\d+$")
 
@@ -39,6 +39,12 @@ class ConvertSettings:
         self.series_max_points = int(kwargs.get("series_max_points", 2500))
         self.min_track_points = int(kwargs.get("min_track_points", 10))
         self.min_distance_m = float(kwargs.get("min_distance_m", 200))
+        tz_name = str(kwargs.get("local_tz", DEFAULT_LOCAL_TZ) or DEFAULT_LOCAL_TZ).strip()
+        self.local_tz_name = tz_name
+        try:
+            self.local_tz = ZoneInfo(tz_name)
+        except Exception as exc:
+            raise ValueError("Invalid local_tz %r (IANA name required)" % tz_name) from exc
 
 
 def build_activity(stem: str, gpx_path: Path, fit_path: Path, cfg: ConvertSettings) -> tuple[dict | None, str]:
@@ -94,11 +100,11 @@ def build_activity(stem: str, gpx_path: Path, fit_path: Path, cfg: ConvertSettin
         if temps:
             avg_temp = sum(temps) / len(temps)
 
-    start = session.get("start") or points[0].get("time") or _time_from_stem(stem)
+    start = session.get("start") or points[0].get("time") or _time_from_stem(stem, cfg.local_tz)
     if start is not None and start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
     if start is not None:
-        local = start.astimezone(HK)
+        local = start.astimezone(cfg.local_tz)
         date_local = local.strftime("%Y-%m-%d")
         time_local = local.strftime("%H:%M:%S")
         start_iso = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -122,6 +128,8 @@ def build_activity(stem: str, gpx_path: Path, fit_path: Path, cfg: ConvertSettin
     gpx_stat = gpx_path.stat()
     fit_stat = fit_path.stat()
     text = (session.get("description") or description or "").strip() or None
+    start_lat = round(float(coords[0][0]), 6)
+    start_lon = round(float(coords[0][1]), 6)
     return {
         "id": stem,
         "activity_type": _activity_type(stem),
@@ -129,6 +137,8 @@ def build_activity(stem: str, gpx_path: Path, fit_path: Path, cfg: ConvertSettin
         "start_time": start_iso,
         "date_local": date_local,
         "time_local": time_local,
+        "start_lat": start_lat,
+        "start_lon": start_lon,
         "distance_m": round(distance_m, 1),
         "duration_s": round(float(duration_s), 1),
         "ascent_m": None if ascent is None else round(float(ascent), 1),
@@ -454,13 +464,13 @@ def _activity_type(stem: str) -> str:
     return TYPE_SUFFIX.sub("", raw) or "activity"
 
 
-def _time_from_stem(stem: str) -> datetime | None:
-    """Filename timestamp is local Hong Kong wall time (not UTC)."""
+def _time_from_stem(stem: str, local_tz: ZoneInfo) -> datetime | None:
+    """Filename timestamp is local wall time in local_tz (not UTC)."""
     match = STEM_TIME.match(stem)
     if not match:
         return None
     text = f"{match.group(1)}T{match.group(2)}:{match.group(3)}:{match.group(4)}"
-    return datetime.fromisoformat(text).replace(tzinfo=HK)
+    return datetime.fromisoformat(text).replace(tzinfo=local_tz)
 
 
 def _attr(tag: bytes, name: bytes) -> float | None:

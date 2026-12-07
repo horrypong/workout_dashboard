@@ -62,8 +62,10 @@ function wd_clip_label_text($text, $max)
 
 /**
  * Merge user name/description onto catalog rows for the API.
+ * Default keeps polylines (safe if an older api/index.php calls this with no args).
+ * The catalog route passes false for the lite payload; use wd_polylines_for_api for geometry.
  */
-function wd_activities_for_api()
+function wd_activities_for_api($includePolylines = true)
 {
     $activities = wd_load_catalog();
     $labels = wd_load_activity_labels();
@@ -84,7 +86,29 @@ function wd_activities_for_api()
         if (!isset($row['user_description'])) {
             $row['user_description'] = '';
         }
+        if (!$includePolylines) {
+            unset($row['polyline']);
+        }
         $out[] = $row;
+    }
+    return $out;
+}
+
+/**
+ * Encoded catalog polylines keyed by activity id (for deferred map load).
+ */
+function wd_polylines_for_api()
+{
+    $activities = wd_load_catalog();
+    $out = array();
+    foreach ($activities as $row) {
+        if (!is_array($row) || !isset($row['id'])) {
+            continue;
+        }
+        if (!isset($row['polyline']) || $row['polyline'] === '') {
+            continue;
+        }
+        $out[$row['id']] = $row['polyline'];
     }
     return $out;
 }

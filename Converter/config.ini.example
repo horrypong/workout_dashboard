@@ -25,3 +25,6 @@ series_max_points = 2500
 min_track_points = 10
 # Reject tracks whose GPS path length is shorter than this (metres).
 min_distance_m = 200
+# Local IANA timezone for date/time display and filename stem timestamps
+# (YYYY-MM-DD_HH.MM.SS) when FIT has no start time.
+local_tz = Asia/Hong_Kong

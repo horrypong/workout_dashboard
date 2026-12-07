@@ -15,10 +15,22 @@ PHP activity dashboard with a local Python converter. No database server require
 | Path | Role |
 |------|------|
 | `Converter/` | Convert Suunto GPX+FIT pairs into the storage pack |
-| `Web_Dashboard/public/` | Web document root (`index.php`, `api/`, `assets/`, `help.php`) |
-| `Web_Dashboard/lib/` | PHP helpers (auth, geo, pack IO) |
-| `Web_Dashboard/storage/` | Activity pack + settings, keys, and segments |
-| `workouts/` | Optional default GPX/FIT input folder for the converter |
+| `Web_Dashboard/public/` | Web document root (`index.php`, `dashboard.html`, `api/`, `assets/`, `help.php`) |
+| `Web_Dashboard/lib/` | PHP helpers (auth, geo, pack IO, settings) |
+| `Web_Dashboard/storage/` | Activity pack plus live settings, keys, segments, labels, and heart-rate metrics |
+| `workouts/` | Optional default GPX/FIT input folder for the converter (`config.ini` `workouts_dir`) |
+
+## Dashboard pages
+
+Anyone who can view the site can open **Activity**, **Segment**, **Analysis**, and **Help**. **Admin** needs an admin key. Pretty URLs: `/` (Activity), `/segment`, `/analysis`, `/admin`, plus `help.php`.
+
+| Page | What it does |
+|------|----------------|
+| **Activity** | Map density / city pins, filters, location pins, activity list after search or a pin, overlay charts, similar routes, GPX export, benchmarking |
+| **Segment** | Ordered gates, saved segments, segment-distance filter, matching efforts |
+| **Analysis** | Summary, heart-rate, temperature, and scatter charts for the sidebar filters (location pins and segment distance are not used) |
+| **Admin** | Live settings, heart-rate zones, activity type mapping, access keys, config export/import |
+| **Help** | Same pages, with screenshots. Admin help requires an admin key. Help follows the same public / key-required rule as the dashboard |
 
 ---
 
@@ -63,13 +75,19 @@ These values are used during conversion. After changing them, re-convert (use `-
 | `series_max_points` | `2500` | Max points in `series.bin` (charts / segments) |
 | `min_track_points` | `10` | Reject activities with fewer GPS points after cleaning |
 | `min_distance_m` | `200` | Reject tracks whose GPS path length is shorter than this (metres) |
+| `local_tz` | `Asia/Hong_Kong` | IANA timezone for local date/time and stem timestamps when FIT has no start time |
 
-Live dashboard settings are **not** in `config.ini`. Change them in Admin: map centre/zoom, click radius, rolling window, similarity threshold, site access, branding, activity colour. On first create or `--settings-from`, the converter seeds fixed defaults for those into `settings.json` and copies the processing knobs above.
+Live dashboard settings are **not** in `config.ini`. Change them in Admin: map centre/zoom, click radius, rolling window, similarity threshold, site access, branding, activity colour, heart-rate zones, and activity type mapping. The first convert creates `settings.json` with starter map/window values; other live keys (site access, branding, zones) take PHP defaults until you set them in Admin. `--settings-from` replaces `settings.json`, including any live values you already changed. `meta.json` records the processing knobs from the convert that just ran.
 
 ### Usage
 
+`Converter/Run.bat` runs `python convert.py` with no flags (uses `workouts_dir` and `output_dir` from `config.ini`, and does not reset live settings).
+
 ```bat
 cd Converter
+
+REM Same as Run.bat when workouts_dir in config.ini is already set
+python convert.py
 
 REM Full workouts folder (syncs catalog: removes activities no longer in the folder)
 python convert.py --input "..\workouts"
@@ -88,9 +106,9 @@ python convert.py --input "..\workouts" --out "D:\path\to\storage"
 python convert.py --input "..\workouts" --config config.ini
 ```
 
-`--input` may be a folder, a `.gpx`/`.fit` file, or a stem path without extension. Both `.gpx` and `.fit` with the same stem are required. The activity id is that stem (e.g. `2020-01-01_12.00.00-running`).
+`--input` may be a folder, a `.gpx`/`.fit` file, or a stem path without extension. Omit it to use `workouts_dir` from `config.ini`. Both `.gpx` and `.fit` with the same stem are required. The activity id is that stem (e.g. `2020-01-01_12.00.00-running`).
 
-Filename timestamps (`YYYY-MM-DD_HH.MM.SS`) are treated as a fixed local timezone when FIT has no start time.
+Filename timestamps (`YYYY-MM-DD_HH.MM.SS`) use `local_tz` from `config.ini` when FIT has no start time.
 
 ### Directory vs single-file
 
@@ -112,14 +130,19 @@ Rejected pairs (too short, no GPS, etc.) are reported and skipped; they are not 
 | `act/{id}/series.bin` | Time series for charts / segments |
 | `act/{id}/sig.json` | GPX/FIT size + mtime for skip-if-unchanged |
 | `meta.json` | Build time, count, processing knobs used |
-| `settings.json` | Dashboard defaults (created if missing) |
+| `settings.json` | Live dashboard settings (created if missing; then edited in Admin) |
 | `segments.json` | Saved segments (created empty if missing) |
+| `keys.json` | Access keys (created on first visit) |
+| `activity_labels.json` | Custom activity names and descriptions (write/admin) |
+| `hr_metrics.json` | Heart-rate zones scan (Admin **Re-calculate**; also filled when Admin or Analysis opens and metrics are missing) |
+| `secret.bin` | Cookie signing secret |
+| `login_attempts.json` | Failed sign-in lockout |
 
 The default output is `Web_Dashboard/storage/`.
 
 ### When to re-convert
 
-Re-run a full-folder convert after changing any `[processing]` key in `config.ini`. Use `--force` if signatures would otherwise skip unchanged files. After changing `grid_m`, a full re-convert is required so `cells.bin` and `invert.json.gz` stay consistent.
+Each activity signature includes the processing knobs, so the next convert rebuilds an activity when `grid_m`, `simplify_m`, `sample_m`, or the other `[processing]` values change. `--force` rebuilds even when the files and knobs match. `meta.json` stores the knobs from that run. Pin search uses `grid_m` from `meta.json`.
 
 ---
 
@@ -138,16 +161,18 @@ The site **lists workouts from `catalog.json.gz`**, not from the `act/` folders 
 
 Uploading only `act/` leaves new workouts invisible. If convert was interrupted, you can get `act/{id}/` folders that are missing from the catalog — re-run convert to completion before uploading.
 
-**Do not overwrite** on the host unless you intend to replace them: `keys.json`, `segments.json`, `settings.json`, `activity_labels.json`, `secret.bin`, `login_attempts.json`.
+**Do not overwrite** on the host unless you intend to replace them: `keys.json`, `segments.json`, `settings.json`, `activity_labels.json`, `hr_metrics.json`, `secret.bin`, `login_attempts.json`.
+
+The first catalog API response is a summary (faster first paint). Map tracks load in a second request (`/api/catalog?polylines=1` or `/api/polylines`). The file `catalog.json.gz` on disk still includes polylines.
 
 ### Live vs build-time settings
 
 | Live (Admin UI only) | Build-time (Converter `config.ini`, then re-convert) |
 |----------------------|------------------------------------------------------|
-| Map centre / zoom | `grid_m`, `simplify_m`, `sample_m` |
-| `click_radius_m` | `series_max_points`, `min_track_points`, `min_distance_m` |
-| `rolling_window_m`, `similarity_threshold` | Written into `meta.json` / bin files |
+| Map centre / zoom, `click_radius_m` | `grid_m`, `simplify_m`, `sample_m` |
+| `rolling_window_m`, `similarity_threshold` | `series_max_points`, `min_track_points`, `min_distance_m`, `local_tz` |
 | Site access, branding, activity colour | |
+| Heart-rate zones, activity type mapping | |
 
 Converter `config.ini` does not include the live knobs. Pin search uses `grid_m` from `meta.json` (the pack).
 
@@ -159,13 +184,14 @@ Plain-English walkthrough: [Setup and Installation → upload](Setup%20and%20Ins
 
 Upload **into** the web folder for that path (for example `public_html/dashboard/`):
 
-- everything from `Web_Dashboard/public/` (`index.php`, `dashboard.html`, `.htaccess`, `api/`, `assets/`, `help.php`)
+- everything from `Web_Dashboard/public/` (`index.php`, `dashboard.html`, `.htaccess`, `api/`, `assets/` including `assets/help/`, `help.php`)
 - `Web_Dashboard/lib/`
 - `Web_Dashboard/storage/`
 
 `index.php` and `api/index.php` auto-find `lib/bootstrap.php`.  
 Set `RewriteBase` in `.htaccess` to that folder (e.g. `/dashboard/`).  
-URL base (`WD_BASE_PATH`) is auto-detected; override only if needed with `lib/config.local.php` (see `config.local.php.example` if present).
+Pretty URLs `/segment`, `/analysis`, and `/admin` rewrite to `index.php`.  
+URL base (`WD_BASE_PATH`) is auto-detected; override only if needed with `lib/config.local.php` (copy from `lib/config.local.php.example`).
 
 `storage/` and `lib/` are blocked by rewrite rules and `.htaccess` deny files when they sit under the web tree.
 
@@ -178,7 +204,7 @@ If you move the site from e.g. `/dashboard/` to `/training/`:
 3. Remove `lib/config.local.php` if present so the app auto-detects the new base — or set `WD_BASE_PATH` to `/training` in a new `config.local.php`.
 4. Re-upload the updated `.htaccess` (and optional `config.local.php`).
 
-The auth cookie is not tied to the folder name.
+The auth cookie path matches this site folder. After renaming the folder, sign in again. On a shared host name (for example `people.ust.hk`), every page on that host is the same origin, so publish the dashboard on its own hostname.
 
 #### Nested layout (dedicated vhost)
 
@@ -186,13 +212,15 @@ Point the document root at `Web_Dashboard/public`. Keep `lib/` and `storage/` as
 
 Ensure `mod_rewrite` and `.htaccess` are enabled. PHP 7.0.33+ with zlib (`compress.zlib://`) is required.
 
-On first visit, an admin bootstrap key is created and written to `storage/BOOTSTRAP_KEY.txt`. Save it and delete that file.
+On first visit, if no key exists yet, an admin key is written to `storage/BOOTSTRAP_KEY.txt`. The page does not show the key. Read the file with sFTP or the host file manager, save the key, and sign in. The file is removed after a successful sign-in.
 
 ### Access roles
 
-- `readonly` — view maps, query, segments list
-- `write` — also create/update/delete saved segments
-- `admin` — settings, keys, export/import, data status
+- `readonly` — view Activity, Segment, Analysis, and Help; run map queries
+- `write` — also create/update/delete saved segments, and edit activity names and descriptions
+- `admin` — settings, heart-rate zones (Apply / Re-calculate), activity type mapping, keys, config export/import, data status
+
+Config export includes settings (with heart-rate zones and type mapping), keys, saved segments, and activity labels. It does not include workout files or `hr_metrics.json`.
 
 By default a read key is required to open the site. Admins can switch **Site access** to **Public** so anyone can view; write and admin actions still need a key. Help pages follow the same site-access rule; Admin help requires an admin key.
 
@@ -208,4 +236,4 @@ From `Web_Dashboard/`:
 python smoke_test.py
 ```
 
-Validates the storage pack and required app files (expects Converter at `../Converter/`).
+Validates the storage pack and required app files (expects Converter at `../Converter/`). It also runs `Converter/test_geo_parity.py`: Python and PHP grid/segment math are compared when `php` is on PATH; if PHP is missing, Python cell keys are still checked.

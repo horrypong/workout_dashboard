@@ -82,10 +82,22 @@ if ($path === '/api/me' && $method === 'GET') {
     ));
 }
 
-// Authenticated catalog
+// Authenticated catalog (summary by default; geometry via ?polylines=1 or /api/polylines)
+if ($path === '/api/polylines' && $method === 'GET') {
+    wd_require_auth('readonly');
+    wd_respond_json(array('polylines' => wd_polylines_for_api()));
+}
+
+if ($path === '/api/catalog/polylines' && $method === 'GET') {
+    // Alias kept for compatibility; prefer /api/polylines or ?polylines=1.
+    wd_require_auth('readonly');
+    wd_respond_json(array('polylines' => wd_polylines_for_api()));
+}
+
 if ($path === '/api/catalog' && $method === 'GET') {
     wd_require_auth('readonly');
-    $activities = wd_activities_for_api();
+    $includePolylines = isset($_GET['polylines']) && ($_GET['polylines'] === '1' || $_GET['polylines'] === 'true');
+    $activities = wd_activities_for_api($includePolylines);
     $meta = wd_load_meta();
     wd_respond_json(array(
         'settings' => wd_settings_for_api(),
@@ -144,7 +156,8 @@ if (preg_match('#^/api/segments/(\d+)$#', $path, $m)) {
             wd_respond_json(array('detail' => 'Not found'), 404);
         }
         if (isset($row['error'])) {
-            wd_respond_json(array('detail' => 'Conflict'), 409);
+            $detail = $row['error'] === 'name' ? 'Name invalid or already used' : 'Invalid points';
+            wd_respond_json(array('detail' => $detail), 409);
         }
         wd_respond_json($row);
     }

@@ -26,6 +26,7 @@ function wd_settings_for_api()
         'series_max_points' => isset($processing['series_max_points']) ? (int)$processing['series_max_points'] : (int)$s['series_max_points'],
         'min_track_points' => isset($processing['min_track_points']) ? (int)$processing['min_track_points'] : (int)$s['min_track_points'],
         'min_distance_m' => isset($processing['min_distance_m']) ? (float)$processing['min_distance_m'] : (float)$s['min_distance_m'],
+        'local_tz' => isset($processing['local_tz']) ? (string)$processing['local_tz'] : (isset($s['local_tz']) ? (string)$s['local_tz'] : 'Asia/Hong_Kong'),
     );
 }
 

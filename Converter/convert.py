@@ -41,6 +41,7 @@ def load_settings(ini_path: Path) -> tuple[ConvertSettings, dict, Path, Path]:
         series_max_points=proc.getint("series_max_points", 2500),
         min_track_points=proc.getint("min_track_points", 10),
         min_distance_m=proc.getfloat("min_distance_m", 200),
+        local_tz=proc.get("local_tz", "Asia/Hong_Kong"),
     )
     # Live dashboard knobs (map, click radius, rolling window, similarity) are Admin-only.
     # Seed fixed defaults into settings.json on first create / --settings-from.
@@ -57,6 +58,7 @@ def load_settings(ini_path: Path) -> tuple[ConvertSettings, dict, Path, Path]:
         "similarity_threshold": 0.90,
         "min_track_points": settings.min_track_points,
         "min_distance_m": settings.min_distance_m,
+        "local_tz": settings.local_tz_name,
     }
     workouts = _path(WEB_ROOT, paths.get("workouts_dir", "../workouts"))
     output = _path(WEB_ROOT, paths.get("output_dir", "storage"))
@@ -95,6 +97,8 @@ def catalog_row(record: dict) -> dict:
         "description": record.get("description"),
         "date": record.get("date_local"),
         "time": record.get("time_local"),
+        "start_lat": record.get("start_lat"),
+        "start_lon": record.get("start_lon"),
         "distance_m": record["distance_m"],
         "duration_s": record["duration_s"],
         "ascent_m": record.get("ascent_m"),
@@ -217,6 +221,7 @@ def write_meta(out: Path, count: int, dashboard: dict) -> None:
                 "similarity_threshold": dashboard.get("similarity_threshold"),
                 "min_track_points": dashboard.get("min_track_points"),
                 "min_distance_m": dashboard.get("min_distance_m"),
+                "local_tz": dashboard.get("local_tz", "Asia/Hong_Kong"),
             },
         },
     )
